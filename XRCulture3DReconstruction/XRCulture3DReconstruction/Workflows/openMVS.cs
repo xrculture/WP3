@@ -273,6 +273,18 @@ namespace XRCulture3DReconstruction.Workflows
                 $"--output \"{inputDir}{sep}semantics\"",
                 "Labeling mesh", stopWatch);
 
+            if (File.Exists(Path.Combine(inputDir, "semantics", "model_labeled.obj")))
+            {
+                await LogMessage($"*** Moving model_labeled.obj to obj folder...");
+
+                var semanticsDir = Path.Combine(inputDir, "semantics");
+                var sourceFile = Path.Combine(semanticsDir, "model_labeled.obj");
+                var destFile = Path.Combine(inputDir, "obj", "model.obj");
+                File.Copy(sourceFile, destFile, true);
+
+                await LogMessage($"*** model.obj moved to semantics folder successfully.");
+            }
+
             {
                 await LogMessage("*** OBJ2BIN started...");
 
