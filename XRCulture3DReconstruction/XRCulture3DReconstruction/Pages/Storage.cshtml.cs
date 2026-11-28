@@ -1,7 +1,8 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
-using Microsoft.Extensions.FileProviders;
+using System.Security;
+using XRCulture3DReconstruction.Services;
 
 namespace XRCulture3DReconstruction.Pages
 {
@@ -9,115 +10,79 @@ namespace XRCulture3DReconstruction.Pages
     [IgnoreAntiforgeryToken]
     public class StorageModel : PageModel
     {
-        private readonly ILogger<StorageModel> _logger;
-        private readonly IConfiguration _configuration;
+        private const string XmlContentType = "application/xml";
 
-        public StorageModel(ILogger<StorageModel> logger, IConfiguration configuration)
+        private readonly ILogger<StorageModel> _logger;
+        private readonly ModelAccess _modelAccess;
+
+        public StorageModel(ILogger<StorageModel> logger, ModelAccess modelAccess)
         {
             _logger = logger;
-            _configuration = configuration;
+            _modelAccess = modelAccess;
         }
+
         public void OnGet()
         {
         }
 
-        public IActionResult OnGetModel(string id)
+        /// <summary>Downloads a model (.binz). The id is relative to the caller's folder.</summary>
+        public IActionResult OnGetModel(string? id) =>
+            ServeFile(id, ".binz", "application/octet-stream", inline: false);
+
+        /// <summary>Shows the processing log (.txt) of a model.</summary>
+        public IActionResult OnGetLog(string? id) =>
+            ServeFile(id, ".txt", "text/plain; charset=utf-8", inline: true);
+
+        private IActionResult ServeFile(string? id, string requiredExtension, string contentType, bool inline)
         {
             try
             {
-                _logger.LogInformation($"OnGetModel called with id: {id}");
-
-                var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-                var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-                var modelsDir = _configuration[$"{fileStorage}:ModelsDir"];
-                if (string.IsNullOrEmpty(modelsDir))
+                if (string.IsNullOrWhiteSpace(id))
                 {
-                    _logger.LogError("Models path is not configured");
-                    return Content(ViewModelHTTPResponse.ServerError.Replace("%MESSAGE%", "Models path is not configured."), "application/xml");
+                    return Error(StatusCodes.Status400BadRequest, ViewModelHTTPResponse.BadRequest, "id is required.");
                 }
 
-                _logger.LogInformation($"Using path: {modelsDir}");
-
-                if (string.IsNullOrEmpty(id))
+                // Only the expected file type is served from this handler (no .xml, .zip, ...)
+                if (!string.Equals(Path.GetExtension(id), requiredExtension, StringComparison.OrdinalIgnoreCase))
                 {
-                    _logger.LogError("id is required");
-                    return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "id is required."), "application/xml");
+                    return Error(StatusCodes.Status400BadRequest, ViewModelHTTPResponse.BadRequest,
+                        $"Only '{requiredExtension}' files are supported.");
                 }
 
-                var provider = new PhysicalFileProvider(modelsDir);
-                var fileInfo = provider.GetFileInfo(id);
-
-                _logger.LogInformation($"Looking for file: {id}, exists: {fileInfo.Exists}, physical path: {fileInfo.PhysicalPath}");
-
-                if (!fileInfo.Exists || string.IsNullOrEmpty(fileInfo.PhysicalPath))
+                // Resolve keeps the path inside the caller's folder and checks that the file exists
+                var path = _modelAccess.Resolve(User, id);
+                if (path == null)
                 {
-                    _logger.LogError($"File '{id}' not found at '{fileInfo.PhysicalPath}'");
-                    return Content(ViewModelHTTPResponse.NotFound.Replace("%MESSAGE%", $"File '{id}' not found."), "application/xml");
+                    // Same answer for "missing" and "not yours", so file names are not revealed
+                    _logger.LogWarning("User {User} requested unavailable file '{Id}'", User.Identity?.Name, id);
+                    return Error(StatusCodes.Status404NotFound, ViewModelHTTPResponse.NotFound, $"File '{id}' not found.");
                 }
 
-                _logger.LogInformation($"Returning file: {fileInfo.PhysicalPath}, size: {fileInfo.Length} bytes");
-                Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
-                Response.Headers["Pragma"] = "no-cache";
-                Response.Headers["Expires"] = "0";
+                Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+                Response.Headers.Pragma = "no-cache";
+                Response.Headers.Expires = "0";
+                if (inline)
+                {
+                    Response.Headers.ContentDisposition = "inline";
+                }
 
-                return File(System.IO.File.ReadAllBytes(fileInfo.PhysicalPath), "application/octet-stream", Path.GetFileName(id));
+                _logger.LogInformation("User {User} reads {Path}", User.Identity?.Name, path);
+
+                // Streams the file instead of loading it into memory
+                return PhysicalFile(path, contentType, inline ? null : Path.GetFileName(path));
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error in OnGetModel");
-                return Content(ViewModelHTTPResponse.ServerError.Replace("%MESSAGE%", $"Server error: {ex.Message}"), "application/xml");
+                _logger.LogError(ex, "Error serving '{Id}'", id);
+                return Error(StatusCodes.Status500InternalServerError, ViewModelHTTPResponse.ServerError, "Server error.");
             }
         }
 
-        public IActionResult OnGetLog(string id)
+        private ContentResult Error(int statusCode, string template, string message) => new()
         {
-            try
-            {
-                _logger.LogInformation($"OnGetLog called with id: {id}");
-
-                var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-                var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-                var modelsDir = _configuration[$"{fileStorage}:ModelsDir"];
-                if (string.IsNullOrEmpty(modelsDir))
-                {
-                    _logger.LogError("Models path is not configured");
-                    return Content(ViewModelHTTPResponse.ServerError.Replace("%MESSAGE%", "Models path is not configured."), "application/xml");
-                }
-
-                _logger.LogInformation($"Using path: {modelsDir}");
-
-                if (string.IsNullOrEmpty(id))
-                {
-                    _logger.LogError("id is required");
-                    return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "id is required."), "application/xml");
-                }
-
-                var provider = new PhysicalFileProvider(modelsDir);
-                var fileInfo = provider.GetFileInfo(id);
-
-                _logger.LogInformation($"Looking for file: {id}, exists: {fileInfo.Exists}, physical path: {fileInfo.PhysicalPath}");
-
-                if (!fileInfo.Exists || string.IsNullOrEmpty(fileInfo.PhysicalPath))
-                {
-                    _logger.LogError($"File '{id}' not found at '{fileInfo.PhysicalPath}'");
-                    return Content(ViewModelHTTPResponse.NotFound.Replace("%MESSAGE%", $"File '{id}' not found."), "application/xml");
-                }
-
-                _logger.LogInformation($"Returning file: {fileInfo.PhysicalPath}, size: {fileInfo.Length} bytes");
-                Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
-                Response.Headers["Pragma"] = "no-cache";
-                Response.Headers["Expires"] = "0";
-                Response.Headers["Content-Disposition"] = "inline";
-
-                return File(System.IO.File.ReadAllBytes(fileInfo.PhysicalPath), "text/plain; charset=utf-8");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error in OnGetLog");
-                return Content(ViewModelHTTPResponse.ServerError.Replace("%MESSAGE%", $"Server error: {ex.Message}"), "application/xml");
-            }
-        }
+            StatusCode = statusCode,
+            ContentType = XmlContentType,
+            Content = template.Replace("%MESSAGE%", SecurityElement.Escape(message))
+        };
     }
 }

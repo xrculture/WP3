@@ -7,8 +7,9 @@ namespace XRCulture3DReconstruction.Workflows
     {
         public static readonly string NAME = "openMVG-openMVS";
 
-        public openMVG_openMVS(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, string groupName, string taskId, Dictionary<string, string>? options)
-            : base(configuration, logger, signalRLogger, groupName, taskId, options)
+        public openMVG_openMVS(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, 
+            string groupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
+            : base(configuration, logger, signalRLogger, groupName, taskId, options, modelsDir)
         {
         }
 
@@ -20,13 +21,13 @@ namespace XRCulture3DReconstruction.Workflows
 
             await PreProcessData(dataPath);
 
-            var openMVG = new openMVG(Configuration, Logger, SignalRLoggerService, GroupName, TaskId, Options);
+            var openMVG = new openMVG(Configuration, Logger, SignalRLoggerService, GroupName, TaskId, Options, ModelsDir);
             if (await openMVG.Execute(dataPath))
             {
-                var openMVS = new openMVS(Configuration, Logger, SignalRLoggerService, GroupName, TaskId, Options);
+                var openMVS = new openMVS(Configuration, Logger, SignalRLoggerService, GroupName, TaskId, Options, ModelsDir);
                 if (await openMVS.Execute(dataPath))
                 {
-                    UpdateLibrary(model, dataPath);
+                    await UpdateLibrary(model, dataPath);
 
                     await LogMessage($"*** {Name} Workflow completed after {stopWatch.Elapsed:hh\\:mm\\:ss\\.fff}.");
                     return true;

@@ -6,13 +6,16 @@ namespace XRCulture3DReconstruction.Workflows
 {
     public class COLMAP_openMVS : _Workflow
     {
-        public COLMAP_openMVS(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, string groupName, string taskId, Dictionary<string, string>? options)
-            : base(configuration, logger, signalRLogger, groupName, taskId, options)
+        public COLMAP_openMVS(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, 
+            string groupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
+            : base(configuration, logger, signalRLogger, groupName, taskId, options, modelsDir)
         {
         }
 
         public async Task Execute(string dataPath)
         {
+            await LogMessage($"*** {Name} Workflow started...");
+
             //#todo
             throw new NotImplementedException();
 

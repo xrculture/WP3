@@ -129,9 +129,12 @@ namespace XRCulture3DReconstruction.Pages
                     await zipStream.CopyToAsync(fileStream);
                 }
             }
-            
+
+            var userName = User.Identity!.Name!;
+
             // Task XML
             var taskStatus = new Services.TaskStatus(
+                userName,
                 taskId,
                 "***SignalR-Status-Hub***",
                 workflow,
@@ -143,7 +146,8 @@ namespace XRCulture3DReconstruction.Pages
             using var stream = System.IO.File.Create(taskXMLPath);
             serializer.Serialize(stream, taskStatus);
 
-            await _signalRStatus.AddTask(taskId, "***SignalR-Status-Hub***", workflow, model, "Pending");
+            
+            await _signalRStatus.AddTask(userName, taskId, "***SignalR-Status-Hub***", workflow, model, "Pending");
 
             return Content(Create3DModelHTTPResponse.SuccessWithParameters.Replace("%PARAMETERS%", $"<TaskId>{taskId}</TaskId>"), "application/xml");
         }

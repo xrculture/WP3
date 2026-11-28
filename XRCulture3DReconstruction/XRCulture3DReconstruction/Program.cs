@@ -73,6 +73,9 @@ namespace XRCulture3DReconstruction
             builder.Services.AddSingleton<IOperationSingleton, Operation>();
             builder.Services.AddSingleton<IOperationSingletonInstance>(new Operation(Guid.Empty));
             builder.Services.AddTransient<OperationService, OperationService>();
+            builder.Services.AddSingleton<AccountStore>();
+            builder.Services.AddSingleton<AccountStore>();
+            builder.Services.AddSingleton<ModelAccess>();
 
             // SignalR Services
             builder.Services.AddSignalR(options =>

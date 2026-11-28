@@ -4,154 +4,82 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
+using XRCulture3DReconstruction.Services;
 
 namespace XRCulture3DReconstruction.Pages.Account
 {
     [AllowAnonymous]
     public class LoginModel : PageModel
     {
-        private readonly ILogger<LoginModel> _logger;
-        private readonly IConfiguration _configuration;
+        public const string AuthenticationScheme = "XRCulture3DReconstructionCookieAuth";
+        private static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(14);
 
-        public LoginModel(ILogger<LoginModel> logger, IConfiguration configuration)
+        private readonly ILogger<LoginModel> _logger;
+        private readonly AccountStore _accounts;
+
+        public LoginModel(ILogger<LoginModel> logger, AccountStore accounts)
         {
             _logger = logger;
-            _configuration = configuration;
+            _accounts = accounts;
         }
 
         [BindProperty]
         public LoginInputModel LoginInput { get; set; } = new();
 
         [BindProperty(SupportsGet = true)]
-        public string ReturnUrl { get; set; } = "/";
+        public string? ReturnUrl { get; set; }
 
-        public string? ErrorMessage { get; set; }
-
-        public void OnGet(string returnUrl = "")
+        public IActionResult OnGet()
         {
-            if (!string.IsNullOrEmpty(ErrorMessage))
+            // Already signed in
+            if (User.Identity?.IsAuthenticated == true)
             {
-                ModelState.AddModelError(string.Empty, ErrorMessage);
+                return LocalRedirect(GetSafeReturnUrl());
             }
 
-            ReturnUrl = returnUrl ?? Url.Content("~/");
+            return Page();
         }
 
         public async Task<IActionResult> OnPostAsync()
         {
-            if (ModelState.IsValid && !string.IsNullOrEmpty(LoginInput.Username) && !string.IsNullOrEmpty(LoginInput.Password))
+            if (!ModelState.IsValid)
             {
-                if (IsValidUser(LoginInput.Username, LoginInput.Password))
-                {
-                    var claims = new List<Claim>
-                    {
-                        new Claim(ClaimTypes.Name, LoginInput.Username),
-                        // Add additional claims as needed
-                        new Claim(ClaimTypes.Role, "User")
-                    };
-
-                    var claimsIdentity = new ClaimsIdentity(claims, "XRCulture3DReconstructionCookieAuth");
-                    var authProperties = new AuthenticationProperties
-                    {
-                        IsPersistent = LoginInput.RememberMe,
-                        ExpiresUtc = DateTimeOffset.UtcNow.AddDays(14)
-                    };
-
-                    await HttpContext.SignInAsync(
-                        "XRCulture3DReconstructionCookieAuth",
-                        new ClaimsPrincipal(claimsIdentity),
-                        authProperties);
-
-                    _logger.LogInformation("User {Username} logged in at {Time}.",
-                        LoginInput.Username, DateTime.UtcNow);
-
-                    if (Url.IsLocalUrl(ReturnUrl))
-                    {
-                        return LocalRedirect(ReturnUrl);
-                    }
-
-                    return RedirectToPage("/Index");
-                }
-
-                ModelState.AddModelError(string.Empty, "Invalid login attempt.");
                 return Page();
             }
 
-            // If we got this far, something failed, redisplay form
-            return Page();
-        }
-
-        private bool IsValidUser(string? username, string? password)
-        {
-            if (_configuration == null)
+            var account = _accounts.Validate(LoginInput.Username!, LoginInput.Password!);
+            if (account is null)
             {
-                _logger.LogError("Configuration is not set.");
-                return false;
+                _logger.LogWarning("Failed login attempt from {RemoteIp}", HttpContext.Connection.RemoteIpAddress);
+                ModelState.AddModelError(string.Empty, "Invalid login attempt.");
+
+                return Page();
             }
 
-            var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-            var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-            var credentialsDir = _configuration[$"{fileStorage}:CredentialsDir"];
-            if (string.IsNullOrEmpty(credentialsDir))
+            // Use the name from the accounts file: it is also the user's models folder
+            var claims = new[]
             {
-                _logger.LogError("Credentials path is not configured.");
-                return false;
-            }
+                new Claim(ClaimTypes.Name, account.UserName),
+                new Claim(ClaimTypes.Role, account.Role)
+            };
 
-            if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
-            {
-                return false;
-            }
-
-            return ValidateFromFile(username, password);
-        }
-
-        private bool ValidateFromFile(string username, string password)
-        {
-            var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-            var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-            var credentialsDir = _configuration[$"{fileStorage}:CredentialsDir"];
-            if (string.IsNullOrEmpty(credentialsDir) || !Directory.Exists(credentialsDir))
-            {
-                return false;
-            }
-
-            var credentialsPath = Path.Combine(credentialsDir, "credentials.txt");
-            if (!System.IO.File.Exists(credentialsPath))
-            {
-                return false;
-            }
-
-            try
-            {
-                var lines = System.IO.File.ReadAllLines(credentialsPath);
-                foreach (var line in lines)
+            await HttpContext.SignInAsync(
+                AuthenticationScheme,
+                new ClaimsPrincipal(new ClaimsIdentity(claims, AuthenticationScheme)),
+                new AuthenticationProperties
                 {
-                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#"))
-                        continue;
+                    IsPersistent = LoginInput.RememberMe,
+                    ExpiresUtc = DateTimeOffset.UtcNow.Add(SessionLifetime)
+                });
 
-                    var parts = line.Split(':', 2);
-                    if (parts.Length == 2)
-                    {
-                        var fileUsername = parts[0].Trim();
-                        var hashedPassword = parts[1].Trim();
+            _logger.LogInformation("User {UserName} ({Role}) logged in.", account.UserName, account.Role);
 
-                        if (fileUsername == username && BCrypt.Net.BCrypt.Verify(password, hashedPassword))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error reading credentials file");
-            }
-
-            return false;
+            return LocalRedirect(GetSafeReturnUrl());
         }
+
+        /// <summary>Only local URLs are allowed, to prevent open redirects.</summary>
+        private string GetSafeReturnUrl() =>
+            Url.IsLocalUrl(ReturnUrl) ? ReturnUrl! : Url.Content("~/");
     }
 
     public class LoginInputModel

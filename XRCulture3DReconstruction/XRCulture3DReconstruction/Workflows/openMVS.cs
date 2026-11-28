@@ -9,8 +9,9 @@ namespace XRCulture3DReconstruction.Workflows
 {
     public class openMVS : _Workflow
     {
-        public openMVS(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, string groupName, string taskId, Dictionary<string, string>? options)
-            : base(configuration, logger, signalRLogger, groupName, taskId, options)
+        public openMVS(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, 
+            string groupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
+            : base(configuration, logger, signalRLogger, groupName, taskId, options, modelsDir)
         {
         }
 

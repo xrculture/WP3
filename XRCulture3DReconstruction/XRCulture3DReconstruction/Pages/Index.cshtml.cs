@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Serilog.Core;
+using System.Runtime.InteropServices;
 using XRCulture3DReconstruction.Models;
 using XRCulture3DReconstruction.Services;
 using XRCulture3DReconstruction.Storage;
@@ -8,49 +10,64 @@ using XRCulture3DReconstruction.Workflows;
 
 namespace XRCulture3DReconstruction.Pages
 {
+    [Authorize]
     public class IndexModel : PageModel
     {
         private readonly IConfiguration _configuration;
         private readonly TaskLoggerFactory _loggerFactory;
         private readonly ISignalRLoggerService _signalRLogger;
         private readonly ISignalRStatusService _signalRStatus;
+        private readonly ModelAccess _modelAccess;
         private Logger? _taskLogger = null;
 
         public IndexModel(
             IConfiguration configuration,
             TaskLoggerFactory loggerFactory,
-            ISignalRLoggerService signalRLogger, 
-            ISignalRStatusService signalRStatus)
+            ISignalRLoggerService signalRLogger,
+            ISignalRStatusService signalRStatus,
+            ModelAccess modelAccess)
         {
             _configuration = configuration;
             _loggerFactory = loggerFactory;
             _signalRLogger = signalRLogger;
             _signalRStatus = signalRStatus;
+            _modelAccess = modelAccess;
         }
 
         public void OnGet()
         {
         }
 
+        // Lists only the models the current user is allowed to see
+        public IActionResult OnGetModels()
+        {
+            return new JsonResult(_modelAccess.ListModels(User).OrderBy(m => m));
+        }
+
         public async Task<IActionResult> OnGetStatus()
         {
-            var runningTasks = await _signalRStatus.GetRunningTasks();
+            var userName = _modelAccess.IsAdmin(User) ? null : User.Identity!.Name;
+
+            var runningTasks = await _signalRStatus.GetRunningTasks(userName);
+            var isBusy = (await _signalRStatus.GetRunningTasks()).Count > 0;
 
             return new JsonResult(new
             {
-                status = runningTasks.Count() > 0 ? "busy" : "idle",
+                status = isBusy ? "busy" : "idle",
                 runningTasks,
             });
         }
 
         public async Task<IActionResult> OnGetWorkflows()
         {
+            await LogMessage("Fetching available workflows...");
+
             List<object> workflows = new()
             {
                 new { id = "openMVG-openMVS", name = "openMVG-openMVS" }
             };
 
-            if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux))
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             {
                 workflows.Add(new { id = "NeRFStudio", name = "NeRFStudio" });
             }
@@ -60,8 +77,9 @@ namespace XRCulture3DReconstruction.Pages
 
         public IActionResult OnPostProcessGitHubFolder([FromBody] GitHubFolderRequest request)
         {
-            // Execute in the background
-            _ = Task.Run(async () => await processGitHubFolder(request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, request.Options, "***SignalR-Log-Hub***"));
+            var userName = User.Identity!.Name!;
+            _ = Task.Run(() => processGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, request.Options, 
+                "***SignalR-Log-Hub***", ModelsDir));
 
             return new JsonResult(new
             {
@@ -71,22 +89,19 @@ namespace XRCulture3DReconstruction.Pages
             });
         }
 
-        public async Task processGitHubFolder(string workflow, string owner, string repo, string branch, string folder, Dictionary<string, string> options, string groupName)
+        public async Task processGitHubFolder(string userName, string workflow, string owner, string repo, string branch, string folder, Dictionary<string, string> options, string groupName, string rootModelsDir)
         {
             var taskId = Guid.NewGuid().ToString();
             var model = $"https://github.com/{owner}/{repo}/tree/{branch}/{folder}";
 
             _taskLogger = _loggerFactory.CreateTaskLogger(taskId);
 
-            var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-            var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-            var modelsDir = _configuration[$"{fileStorage}:ModelsDir"]!;
-            Directory.CreateDirectory(modelsDir);
+            Directory.CreateDirectory(rootModelsDir);
+            Directory.CreateDirectory(Path.Combine(rootModelsDir, userName));
 
             try
             {
-                await _signalRStatus.AddTask(taskId, "***SignalR-Status-Hub***", workflow, model, "Running");
+                await _signalRStatus.AddTask(userName, taskId, "***SignalR-Status-Hub***", workflow, model, "Running");
 
                 using (var gitHub = new GitHub(_taskLogger, _signalRLogger, groupName))
                 {
@@ -95,7 +110,9 @@ namespace XRCulture3DReconstruction.Pages
                     {
                         if (workflow == "openMVG-openMVS")
                         {
-                            var openMVG_openMVS_Workflow = new openMVG_openMVS(_configuration, _taskLogger, _signalRLogger, groupName, taskId, options);
+                            var openMVG_openMVS_Workflow = new openMVG_openMVS(
+                                _configuration, _taskLogger, _signalRLogger, groupName, taskId, options, 
+                                Path.Combine(rootModelsDir, userName));
                             if (await openMVG_openMVS_Workflow.Execute(model, gitHub.DataPath))
                             {
                                 await _signalRStatus.CompleteTask(taskId, "", openMVG_openMVS_Workflow.ViewUrl, openMVG_openMVS_Workflow.DownloadUrl);
@@ -104,7 +121,9 @@ namespace XRCulture3DReconstruction.Pages
                         }
                         else if (workflow == "NeRFStudio")
                         {
-                            var NeRFStudioWorkflow = new NeRFStudio(_configuration, _taskLogger, _signalRLogger, groupName, taskId, options);
+                            var NeRFStudioWorkflow = new NeRFStudio(
+                                _configuration, _taskLogger, _signalRLogger, groupName, taskId, options,
+                                Path.Combine(rootModelsDir, userName));
                             if (await NeRFStudioWorkflow.Execute(model, gitHub.DataPath))
                             {
                                 await _signalRStatus.CompleteTask(taskId, "", NeRFStudioWorkflow.ViewUrl, NeRFStudioWorkflow.DownloadUrl);
@@ -119,13 +138,13 @@ namespace XRCulture3DReconstruction.Pages
                     }
                 }
 
-                _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskId, model, modelsDir);
+                _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskId, model, Path.Combine(rootModelsDir, userName));
                 await LogMessage("Internal error.", true);
                 await _signalRStatus.CompleteTask(taskId, "Internal error.", "", "");                
             }
             catch (Exception ex)
             {
-                _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskId, model, modelsDir);
+                _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskId, model, Path.Combine(rootModelsDir, userName));
                 await LogMessage(ex.Message, true);
                 await _signalRStatus.CompleteTask(taskId, ex.Message, "", "");                
                 return;
@@ -152,5 +171,10 @@ namespace XRCulture3DReconstruction.Pages
                 await _signalRLogger.SendLogMessage("***SignalR-Log-Hub***", $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
             }
         }
+
+        private static string StorageSection =>
+            RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? "FileStorageLinux" : "FileStorage";
+
+        private string ModelsDir => _configuration[$"{StorageSection}:ModelsDir"]!;
     }
 }

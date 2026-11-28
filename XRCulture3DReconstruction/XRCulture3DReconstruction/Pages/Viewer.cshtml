@@ -5,7 +5,7 @@
     Layout = "_ViewerLayout";
 }
 
-<iframe src="~/viewer/viewer.html?model=@Model.Model&showSettingsPanel=@Model.ShowSettingsPanel&showFaces=@Model.ShowFaces&showWireframes=@Model.ShowWireframes&showLines=@Model.ShowLines&showPoints=@Model.ShowPoints&showModelCS=@Model.ShowModelCS&showWorldCS=@Model.ShowWorldCS&showNavigator=@Model.ShowNavigator&backgroundColor=@Model.BackgroundColor&selectionColor=@Model.SelectionColor&rotation=@Model.Rotation&eyeVector=@Model.EyeVector&targetVector=@Model.TargetVector&upVector=@Model.UpVector" style="width: 100%; height: 100vh; border: none;"></iframe>
+<iframe src="@Model.ViewerUrl" style="width: 100%; height: 100vh; border: none;"></iframe>
 
 @* Anti-forgery token *@
 <form style="display:none;">
@@ -13,6 +13,8 @@
 </form>
 
 <script>
+    const saveModelViewUrl = @Json.Serialize(Url.Page("/Library", "SaveModelView"));
+
     function updateBrowserUrlParams(data) {
         if (!data || typeof data !== 'object') {
             return;
@@ -36,7 +38,6 @@
 
     async function saveModelView(data) {
         try {
-            // Requires @Html.AntiForgeryToken()
             const tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
             if (!tokenInput) {
                 console.error('Anti-forgery token not found.');
@@ -46,7 +47,7 @@
             // Keep the browser URL in sync with the current view
             updateBrowserUrlParams(data);
 
-            const response = await fetch('/Library?handler=SaveModelView', {
+            const response = await fetch(saveModelViewUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -56,18 +57,22 @@
             });
 
             if (response.ok) {
-                const result = await response.json();
-                console.log('Model view saved successfully:', result);
+                console.log('Model view saved successfully:', await response.json());
             } else {
-                console.error(`Error: ${response.statusText}`);
+                console.error(`Error saving model view: ${response.status} ${response.statusText}`);
             }
         } catch (error) {
-            console.error(`Error: ${error.message}\n`);
+            console.error(`Error: ${error.message}`);
         }
     }
 
-    window.onmessage = async function (e) {
+    window.addEventListener('message', async (e) => {
+        // Only accept messages from the embedded viewer (same origin)
+        if (e.origin !== window.location.origin) {
+            return;
+        }
+
         console.log('Received message:', e.data);
         await saveModelView(e.data);
-    }
+    });
 </script>

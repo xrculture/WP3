@@ -8,8 +8,9 @@ namespace XRCulture3DReconstruction.Workflows
     {
         public static readonly string NAME = "NeRFStudio";
 
-        public NeRFStudio(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, string groupName, string taskId, Dictionary<string, string>? options)
-            : base(configuration, logger, signalRLogger, groupName, taskId, options)
+        public NeRFStudio(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, 
+            string groupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
+            : base(configuration, logger, signalRLogger, groupName, taskId, options, modelsDir)
         {
         }
 
@@ -176,7 +177,7 @@ namespace XRCulture3DReconstruction.Workflows
             }
 
             {
-                UpdateLibrary(model, $"{dataPath}\\output");
+                await UpdateLibrary(model, $"{dataPath}\\output");
             }
 
             await LogMessage($"*** {Name} Workflow completed after {stopWatch.Elapsed:hh\\:mm\\:ss\\.fff}.");
