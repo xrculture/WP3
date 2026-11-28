@@ -5,9 +5,9 @@ namespace XRCulture3DReconstruction.Services
 {
     public interface ISignalRLoggerService
     {
-        Task SendLogMessage(string groupName, string message);
-        Task SendLogMessage(string groupName, string message, object data);
-        Task<int> GetActiveConnectionsCount(string groupName);
+        Task SendLogMessage(string signalRGroupName, string message);
+        Task SendLogMessage(string signalRGroupName, string message, object data);
+        Task<int> GetActiveConnectionsCount(string signalRGroupName);
     }
 
     public class SignalRLoggerService : ISignalRLoggerService
@@ -21,27 +21,27 @@ namespace XRCulture3DReconstruction.Services
             _connectionState = connectionState;
         }
 
-        public async Task SendLogMessage(string groupName, string message)
+        public async Task SendLogMessage(string signalRGroupName, string message)
         {
-            var connections = await _connectionState.GetConnectionsInGroup(groupName);
+            var connections = await _connectionState.GetConnectionsInGroup(signalRGroupName);
             if (connections.Any())
             {
-                await _hubContext.Clients.Group(groupName).SendAsync("ReceiveLogMessage", message);
+                await _hubContext.Clients.Group(signalRGroupName).SendAsync("ReceiveLogMessage", message);
             }
         }
 
-        public async Task SendLogMessage(string groupName, string message, object data)
+        public async Task SendLogMessage(string signalRGroupName, string message, object data)
         {
-            var connections = await _connectionState.GetConnectionsInGroup(groupName);
+            var connections = await _connectionState.GetConnectionsInGroup(signalRGroupName);
             if (connections.Any())
             {
-                await _hubContext.Clients.Group(groupName).SendAsync("ReceiveLogMessage", message, data);
+                await _hubContext.Clients.Group(signalRGroupName).SendAsync("ReceiveLogMessage", message, data);
             }
         }
 
-        public async Task<int> GetActiveConnectionsCount(string groupName)
+        public async Task<int> GetActiveConnectionsCount(string signalRGroupName)
         {
-            var connections = await _connectionState.GetConnectionsInGroup(groupName);
+            var connections = await _connectionState.GetConnectionsInGroup(signalRGroupName);
             return connections.Count();
         }
     }

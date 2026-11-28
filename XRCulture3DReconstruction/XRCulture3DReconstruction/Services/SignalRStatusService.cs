@@ -15,7 +15,7 @@ namespace XRCulture3DReconstruction.Services
     public record TaskStatus(
         string UserName,
         string TaskId,
-        string GroupName,
+        string SignalRGroupName,
         string Workflow,
         string Model,
         string Status = "Pending",
@@ -30,16 +30,16 @@ namespace XRCulture3DReconstruction.Services
 
     public interface ISignalRStatusService
     {
-        Task AddTask(string userName, string taskId, string groupName, string workflow, string model, string status);
+        Task AddTask(string userName, string taskId, string signalRGroupName, string workflow, string model, string status);
         Task UpdateTask(string taskId, string status);
         Task CompleteTask(string taskId, string error, string viewUrl, string downloadUrl);
         Task RemoveTask(string taskId);
         Task<ICollection<TaskStatus>> GetTasks();
         Task<TaskStatus?> GetTask(string taskId);
         Task<IList<TaskStatus>> GetRunningTasks(string? userName = null);
-        Task<int> GetActiveConnectionsCount(string groupName);
-        Task SendStatusUpdate(string groupName, string message);
-        Task SendStatusUpdate(string groupName, string message, object data);
+        Task<int> GetActiveConnectionsCount(string signalRGroupName);
+        Task SendStatusUpdate(string signalRGroupName, string message);
+        Task SendStatusUpdate(string signalRGroupName, string message, object data);
     }
 
     public class SignalRStatusService : ISignalRStatusService, IDisposable
@@ -131,18 +131,18 @@ namespace XRCulture3DReconstruction.Services
             }
         }
 
-        public async Task AddTask(string userName, string taskId, string groupName, string workflow, string model, string status)
+        public async Task AddTask(string userName, string taskId, string signalRGroupName, string workflow, string model, string status)
         {
             ArgumentException.ThrowIfNullOrEmpty(userName);
             ArgumentException.ThrowIfNullOrEmpty(taskId);
-            ArgumentException.ThrowIfNullOrEmpty(groupName);
+            ArgumentException.ThrowIfNullOrEmpty(signalRGroupName);
             ArgumentException.ThrowIfNullOrEmpty(model);
             ArgumentException.ThrowIfNullOrEmpty(status);
 
             var newTask = new TaskStatus(
                 UserName: userName,
                 TaskId: taskId,
-                GroupName: groupName,
+                SignalRGroupName: signalRGroupName,
                 Workflow: workflow,
                 Model: model,
                 Status: status,
@@ -210,7 +210,7 @@ namespace XRCulture3DReconstruction.Services
                     tasks = _tasks
                 }, Formatting.Indented);
 
-                await SendStatusUpdate(removed.GroupName, statusJson);
+                await SendStatusUpdate(removed.SignalRGroupName, statusJson);
             }
         }
 
@@ -267,7 +267,7 @@ namespace XRCulture3DReconstruction.Services
                     {
                         UserName = Get(nameof(TaskStatus.UserName), string.Empty),
                         TaskId = id,
-                        GroupName = Get(nameof(TaskStatus.GroupName), "Unknown"),
+                        SignalRGroupName = Get(nameof(TaskStatus.SignalRGroupName), "Unknown"),
                         Workflow = Get(nameof(TaskStatus.Workflow), string.Empty),
                         Model = Get(nameof(TaskStatus.Model), "Unknown"),
                         Status = Get(nameof(TaskStatus.Status), PendingStatus),
@@ -293,24 +293,24 @@ namespace XRCulture3DReconstruction.Services
 
         #region SignalR
 
-        public async Task<int> GetActiveConnectionsCount(string groupName)
+        public async Task<int> GetActiveConnectionsCount(string signalRGroupName)
         {
-            var connections = await _connectionState.GetConnectionsInGroup(groupName);
+            var connections = await _connectionState.GetConnectionsInGroup(signalRGroupName);
             return connections.Count();
         }
 
-        public Task SendStatusUpdate(string groupName, string message) =>
-            SendToGroup(groupName, message);
+        public Task SendStatusUpdate(string signalRGroupName, string message) =>
+            SendToGroup(signalRGroupName, message);
 
-        public Task SendStatusUpdate(string groupName, string message, object data) =>
-            SendToGroup(groupName, message, data);
+        public Task SendStatusUpdate(string signalRGroupName, string message, object data) =>
+            SendToGroup(signalRGroupName, message, data);
 
-        private async Task SendToGroup(string groupName, params object[] args)
+        private async Task SendToGroup(string signalRGroupName, params object[] args)
         {
-            var connections = await _connectionState.GetConnectionsInGroup(groupName);
+            var connections = await _connectionState.GetConnectionsInGroup(signalRGroupName);
             if (connections.Any())
             {
-                await _hubContext.Clients.Group(groupName).SendCoreAsync("ReceiveStatusUpdate", args);
+                await _hubContext.Clients.Group(signalRGroupName).SendCoreAsync("ReceiveStatusUpdate", args);
             }
         }
 
@@ -325,7 +325,7 @@ namespace XRCulture3DReconstruction.Services
                 taskStatusUpdate = taskStatus,
             }, Formatting.Indented);
 
-            return SendStatusUpdate(taskStatus.GroupName, statusJson);
+            return SendStatusUpdate(taskStatus.SignalRGroupName, statusJson);
         }
 
         #endregion

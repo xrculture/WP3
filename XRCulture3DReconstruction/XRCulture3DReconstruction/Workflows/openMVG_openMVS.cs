@@ -8,8 +8,8 @@ namespace XRCulture3DReconstruction.Workflows
         public static readonly string NAME = "openMVG-openMVS";
 
         public openMVG_openMVS(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, 
-            string groupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
-            : base(configuration, logger, signalRLogger, groupName, taskId, options, modelsDir)
+            string signalRGroupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
+            : base(configuration, logger, signalRLogger, signalRGroupName, taskId, options, modelsDir)
         {
         }
 
@@ -21,10 +21,10 @@ namespace XRCulture3DReconstruction.Workflows
 
             await PreProcessData(dataPath);
 
-            var openMVG = new openMVG(Configuration, Logger, SignalRLoggerService, GroupName, TaskId, Options, ModelsDir);
+            var openMVG = new openMVG(Configuration, Logger, SignalRLoggerService, SignalRGroupName, TaskId, Options, ModelsDir);
             if (await openMVG.Execute(dataPath))
             {
-                var openMVS = new openMVS(Configuration, Logger, SignalRLoggerService, GroupName, TaskId, Options, ModelsDir);
+                var openMVS = new openMVS(Configuration, Logger, SignalRLoggerService, SignalRGroupName, TaskId, Options, ModelsDir);
                 if (await openMVS.Execute(dataPath))
                 {
                     await UpdateLibrary(model, dataPath);

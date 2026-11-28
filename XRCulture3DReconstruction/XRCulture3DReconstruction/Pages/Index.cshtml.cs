@@ -78,18 +78,19 @@ namespace XRCulture3DReconstruction.Pages
         public IActionResult OnPostProcessGitHubFolder([FromBody] GitHubFolderRequest request)
         {
             var userName = User.Identity!.Name!;
-            _ = Task.Run(() => processGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, request.Options, 
+            _ = Task.Run(() => processGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, 
+                request.Options, 
                 "***SignalR-Log-Hub***", ModelsDir));
 
             return new JsonResult(new
             {
                 success = true,
                 message = "Processing started successfully.",
-                groupName = "***SignalR-Log-Hub***"
+                signalRGroupName = "***SignalR-Log-Hub***"
             });
         }
 
-        public async Task processGitHubFolder(string userName, string workflow, string owner, string repo, string branch, string folder, Dictionary<string, string> options, string groupName, string rootModelsDir)
+        public async Task processGitHubFolder(string userName, string workflow, string owner, string repo, string branch, string folder, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir)
         {
             var taskId = Guid.NewGuid().ToString();
             var model = $"https://github.com/{owner}/{repo}/tree/{branch}/{folder}";
@@ -103,7 +104,7 @@ namespace XRCulture3DReconstruction.Pages
             {
                 await _signalRStatus.AddTask(userName, taskId, "***SignalR-Status-Hub***", workflow, model, "Running");
 
-                using (var gitHub = new GitHub(_taskLogger, _signalRLogger, groupName))
+                using (var gitHub = new GitHub(_taskLogger, _signalRLogger, signalRGroupName))
                 {
                     await gitHub.Download(owner, repo, branch, folder);
                     if (!string.IsNullOrEmpty(gitHub.DataPath))
@@ -111,7 +112,7 @@ namespace XRCulture3DReconstruction.Pages
                         if (workflow == "openMVG-openMVS")
                         {
                             var openMVG_openMVS_Workflow = new openMVG_openMVS(
-                                _configuration, _taskLogger, _signalRLogger, groupName, taskId, options, 
+                                _configuration, _taskLogger, _signalRLogger, signalRGroupName, taskId, options, 
                                 Path.Combine(rootModelsDir, userName));
                             if (await openMVG_openMVS_Workflow.Execute(model, gitHub.DataPath))
                             {
@@ -122,7 +123,7 @@ namespace XRCulture3DReconstruction.Pages
                         else if (workflow == "NeRFStudio")
                         {
                             var NeRFStudioWorkflow = new NeRFStudio(
-                                _configuration, _taskLogger, _signalRLogger, groupName, taskId, options,
+                                _configuration, _taskLogger, _signalRLogger, signalRGroupName, taskId, options,
                                 Path.Combine(rootModelsDir, userName));
                             if (await NeRFStudioWorkflow.Execute(model, gitHub.DataPath))
                             {

@@ -14,7 +14,7 @@ namespace XRCulture3DReconstruction.Workflows
         private readonly Serilog.ILogger _logger;
         private readonly IConfiguration _configuration;
         private readonly ISignalRLoggerService _signalRLogger;
-        private readonly string _groupName;
+        private readonly string _signalRGroupName;
         private readonly string _taskId;
         private readonly Dictionary<string, string>? _options;
         private readonly string _modelsDir;
@@ -26,7 +26,7 @@ namespace XRCulture3DReconstruction.Workflows
             IConfiguration configuration,
             Serilog.ILogger logger,
             ISignalRLoggerService signalRLogger,
-            string groupName,
+            string signalRGroupName,
             string taskId,
             Dictionary<string, string>? options,
             string? modelsDir)
@@ -34,7 +34,7 @@ namespace XRCulture3DReconstruction.Workflows
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
             _signalRLogger = signalRLogger ?? throw new ArgumentNullException(nameof(signalRLogger));
-            _groupName = groupName ?? throw new ArgumentNullException(nameof(groupName));
+            _signalRGroupName = signalRGroupName ?? throw new ArgumentNullException(nameof(signalRGroupName));
             _taskId = taskId;
             _options = options;
             _modelsDir = modelsDir ?? GetConfiguredModelsDir(configuration);
@@ -294,9 +294,9 @@ namespace XRCulture3DReconstruction.Workflows
             else
                 _logger.Information(cleanMessage);
 
-            if (!string.IsNullOrEmpty(_groupName))
+            if (!string.IsNullOrEmpty(_signalRGroupName))
             {
-                await _signalRLogger.SendLogMessage(_groupName, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {cleanMessage}");
+                await _signalRLogger.SendLogMessage(_signalRGroupName, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {cleanMessage}");
             }
         }
 
@@ -308,7 +308,7 @@ namespace XRCulture3DReconstruction.Workflows
         public Serilog.ILogger Logger => _logger;
         public IConfiguration Configuration => _configuration;
         public ISignalRLoggerService SignalRLoggerService => _signalRLogger;
-        public string GroupName => _groupName;
+        public string SignalRGroupName => _signalRGroupName;
         public string TaskId => _taskId;
         public string ModelsDir => _modelsDir;
         public string ViewUrl { get; private set; } = string.Empty;

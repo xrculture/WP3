@@ -7,8 +7,8 @@ namespace XRCulture3DReconstruction.Workflows
     public class COLMAP_openMVS : _Workflow
     {
         public COLMAP_openMVS(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, 
-            string groupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
-            : base(configuration, logger, signalRLogger, groupName, taskId, options, modelsDir)
+            string signalRGroupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
+            : base(configuration, logger, signalRLogger, signalRGroupName, taskId, options, modelsDir)
         {
         }
 
@@ -19,7 +19,7 @@ namespace XRCulture3DReconstruction.Workflows
             //#todo
             throw new NotImplementedException();
 
-            //var openMVS = new openMVS(Configuration, Logger, SignalRLoggerService, GroupName);
+            //var openMVS = new openMVS(Configuration, Logger, SignalRLoggerService, signalRGroupName);
             //await openMVS.Execute(dataPath);
         }
 

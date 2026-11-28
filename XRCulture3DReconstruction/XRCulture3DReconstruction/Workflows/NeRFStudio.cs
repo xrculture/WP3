@@ -9,8 +9,8 @@ namespace XRCulture3DReconstruction.Workflows
         public static readonly string NAME = "NeRFStudio";
 
         public NeRFStudio(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, 
-            string groupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
-            : base(configuration, logger, signalRLogger, groupName, taskId, options, modelsDir)
+            string signalRGroupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
+            : base(configuration, logger, signalRLogger, signalRGroupName, taskId, options, modelsDir)
         {
         }
 

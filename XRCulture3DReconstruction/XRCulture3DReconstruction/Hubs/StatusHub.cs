@@ -14,16 +14,16 @@ namespace XRCulture3DReconstruction.Hubs
             _connectionState = connectionState;
         }
 
-        public async Task JoinGroup(string groupName)
+        public async Task JoinGroup(string signalRGroupName)
         {
-            await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
-            await _connectionState.AddConnectionToGroup(Context.ConnectionId, groupName);
+            await Groups.AddToGroupAsync(Context.ConnectionId, signalRGroupName);
+            await _connectionState.AddConnectionToGroup(Context.ConnectionId, signalRGroupName);
         }
 
-        public async Task LeaveGroup(string groupName)
+        public async Task LeaveGroup(string signalRGroupName)
         {
-            await Groups.RemoveFromGroupAsync(Context.ConnectionId, groupName);
-            await _connectionState.RemoveConnectionFromGroup(Context.ConnectionId, groupName);
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, signalRGroupName);
+            await _connectionState.RemoveConnectionFromGroup(Context.ConnectionId, signalRGroupName);
         }
 
         public override async Task OnDisconnectedAsync(Exception? exception)

@@ -8,15 +8,15 @@ namespace XRCulture3DReconstruction.Storage
     {
         private readonly Serilog.ILogger _logger;
         private readonly ISignalRLoggerService? _signalRLogger;
-        private readonly string? _groupName;
+        private readonly string? _signalRGroupName;
         string? _extractPath = null;
         string? _dataPath = null;
 
-        public GitHub(Serilog.ILogger logger, ISignalRLoggerService signalRLogger, string groupName)
+        public GitHub(Serilog.ILogger logger, ISignalRLoggerService signalRLogger, string signalRGroupName)
         {
             _logger = logger;
             _signalRLogger = signalRLogger;
-            _groupName = groupName;
+            _signalRGroupName = signalRGroupName;
         }
 
         public async Task Download(string owner, string repo, string branch, string folder)
@@ -125,9 +125,9 @@ namespace XRCulture3DReconstruction.Storage
         {
             _logger.Information(message);
 
-            if (_signalRLogger != null && !string.IsNullOrEmpty(_groupName))
+            if (_signalRLogger != null && !string.IsNullOrEmpty(_signalRGroupName))
             {
-                await _signalRLogger.SendLogMessage(_groupName, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
+                await _signalRLogger.SendLogMessage(_signalRGroupName, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
             }
         }
 
