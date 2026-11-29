@@ -4,15 +4,15 @@ namespace XRCulture3DReconstruction.Services
 {
     public class ModelAccess
     {
-        private readonly string _modelsDir;
+        private readonly string _rootModelsDir;
 
         public ModelAccess(IConfiguration configuration)
         {
             var isLinux = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
             var fileStorage = isLinux ? "FileStorageLinux" : "FileStorage";
 
-            _modelsDir = Path.GetFullPath(configuration[$"{fileStorage}:ModelsDir"] ?? "");
-            if (string.IsNullOrEmpty(_modelsDir))
+            _rootModelsDir = Path.GetFullPath(configuration[$"{fileStorage}:ModelsDir"] ?? "");
+            if (string.IsNullOrEmpty(_rootModelsDir))
             {
                 throw new InvalidOperationException("Models path is not configured.");
             }
@@ -20,8 +20,8 @@ namespace XRCulture3DReconstruction.Services
 
         public string RootFor(ClaimsPrincipal user) =>
             user.IsInRole("admin")
-                ? _modelsDir
-                : Path.GetFullPath(Path.Combine(_modelsDir, user.Identity!.Name!));
+                ? _rootModelsDir
+                : Path.GetFullPath(Path.Combine(_rootModelsDir, user.Identity!.Name!));
 
         /// <summary>Folder where new models of this user are written (created if missing).</summary>
         public string EnsureOutputDir(ClaimsPrincipal user)
@@ -71,11 +71,11 @@ namespace XRCulture3DReconstruction.Services
                 yield break;
             }
 
-            yield return (string.Empty, _modelsDir);
+            yield return (string.Empty, _rootModelsDir);
 
-            if (Directory.Exists(_modelsDir))
+            if (Directory.Exists(_rootModelsDir))
             {
-                foreach (var dir in Directory.EnumerateDirectories(_modelsDir))
+                foreach (var dir in Directory.EnumerateDirectories(_rootModelsDir))
                 {
                     yield return (Path.GetFileName(dir), dir);
                 }

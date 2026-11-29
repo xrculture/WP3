@@ -96,7 +96,7 @@ namespace XRCulture3DReconstruction.Services
             RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? "FileStorageLinux" : "FileStorage";
 
         private string TasksDir => _configuration[$"{StorageSection}:TasksDir"]!;
-        private string ModelsDir => _configuration[$"{StorageSection}:ModelsDir"]!;
+        private string RootModelsDir => _configuration[$"{StorageSection}:ModelsDir"]!;
 
         #endregion
 
@@ -504,7 +504,7 @@ namespace XRCulture3DReconstruction.Services
                 throw new InvalidOperationException($"Invalid user name '{userName}'.");
             }
 
-            return Path.Combine(ModelsDir, userName);
+            return Path.Combine(RootModelsDir, userName);
         }
     }
 }

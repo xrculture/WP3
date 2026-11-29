@@ -80,7 +80,7 @@ namespace XRCulture3DReconstruction.Pages
             var userName = User.Identity!.Name!;
             _ = Task.Run(() => processGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, 
                 request.Options, 
-                "***SignalR-Log-Hub***", ModelsDir));
+                "***SignalR-Log-Hub***", RootModelsDir));
 
             return new JsonResult(new
             {
@@ -176,6 +176,6 @@ namespace XRCulture3DReconstruction.Pages
         private static string StorageSection =>
             RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? "FileStorageLinux" : "FileStorage";
 
-        private string ModelsDir => _configuration[$"{StorageSection}:ModelsDir"]!;
+        private string RootModelsDir => _configuration[$"{StorageSection}:ModelsDir"]!;
     }
 }

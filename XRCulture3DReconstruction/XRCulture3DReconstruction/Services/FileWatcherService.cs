@@ -27,14 +27,14 @@ namespace XRCulture3DReconstruction.Services
             var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
             var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
 
-            var modelsDir = _configuration[$"{fileStorage}:ModelsDir"]!;
-            if (!Directory.Exists(modelsDir))
+            var rootModelsDir = _configuration[$"{fileStorage}:ModelsDir"]!;
+            if (!Directory.Exists(rootModelsDir))
             {
-                _logger.LogWarning("Models directory does not exist: {ModelsDir}", modelsDir);
+                _logger.LogWarning("Models directory does not exist: {ModelsDir}", rootModelsDir);
                 return Task.CompletedTask;
             }
 
-            _watcher = new FileSystemWatcher(modelsDir)
+            _watcher = new FileSystemWatcher(rootModelsDir)
             {
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
                 EnableRaisingEvents = true

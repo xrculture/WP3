@@ -17,12 +17,12 @@ namespace XRCulture3DReconstruction
             var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
             var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
 
-            var modelsDir = builder.Configuration[$"{fileStorage}:ModelsDir"];
-            if (string.IsNullOrEmpty(modelsDir))
+            var rootModelsDir = builder.Configuration[$"{fileStorage}:ModelsDir"];
+            if (string.IsNullOrEmpty(rootModelsDir))
             {
                 throw new InvalidOperationException("Models path is not configured.");
             }
-            Directory.CreateDirectory(modelsDir);
+            Directory.CreateDirectory(rootModelsDir);
 
             var tasksDir = builder.Configuration[$"{fileStorage}:TasksDir"];
             if (string.IsNullOrEmpty(tasksDir))

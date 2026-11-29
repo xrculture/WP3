@@ -37,14 +37,14 @@ namespace XRCulture3DReconstruction.Workflows
             _signalRGroupName = signalRGroupName ?? throw new ArgumentNullException(nameof(signalRGroupName));
             _taskId = taskId;
             _options = options;
-            _modelsDir = modelsDir ?? GetConfiguredModelsDir(configuration);
+            _modelsDir = modelsDir ?? GetConfiguredRootModelsDir(configuration);
         }
 
         #region Configuration
 
         private static bool IsLinux => RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
 
-        public static string GetConfiguredModelsDir(IConfiguration configuration)
+        public static string GetConfiguredRootModelsDir(IConfiguration configuration)
         {
             var section = IsLinux ? "FileStorageLinux" : "FileStorage";
             return configuration[$"{section}:ModelsDir"]
