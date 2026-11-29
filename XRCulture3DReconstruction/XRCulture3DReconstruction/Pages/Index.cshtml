@@ -48,6 +48,9 @@
 
 <script src="~/lib/signalr/signalr.min.js"></script>
 <script>
+    // Each user has their own SignalR group (the user name)
+    const signalRGroupName = @Json.Serialize(User.Identity?.Name ?? string.Empty);
+
     async function updateWorkflowsUI() {
         try {
             const response = await fetch('/?handler=Workflows', {
@@ -108,7 +111,6 @@
         try {
             await connection.start();
             console.log("LogHub connected");
-            await connection.invoke("JoinGroup", "***SignalR-Log-Hub***");
         } catch (err) {
             console.error('Error starting LogHub connection:', err);
             setTimeout(() => startLogHubConnection(connection), 5000);
@@ -154,7 +156,6 @@
         try {
             await connection.start();
             console.log("StatusHub connected");
-            await connection.invoke("JoinGroup", "***SignalR-Status-Hub***");
         } catch (err) {
             console.error('Error starting StatusHub connection:', err);
             setTimeout(() => startStatusHubConnection(connection), 5000);

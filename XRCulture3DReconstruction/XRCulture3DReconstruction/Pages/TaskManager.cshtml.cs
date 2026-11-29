@@ -136,7 +136,7 @@ namespace XRCulture3DReconstruction.Pages
             var taskStatus = new Services.TaskStatus(
                 userName,
                 taskId,
-                "***SignalR-Status-Hub***",
+                userName,
                 workflow,
                 model,
                 "Pending",
@@ -147,7 +147,7 @@ namespace XRCulture3DReconstruction.Pages
             serializer.Serialize(stream, taskStatus);
 
             
-            await _signalRStatus.AddTask(userName, taskId, "***SignalR-Status-Hub***", workflow, model, "Pending");
+            await _signalRStatus.AddTask(userName, taskId, userName, workflow, model, "Pending");
 
             return Content(Create3DModelHTTPResponse.SuccessWithParameters.Replace("%PARAMETERS%", $"<TaskId>{taskId}</TaskId>"), "application/xml");
         }
@@ -156,7 +156,7 @@ namespace XRCulture3DReconstruction.Pages
         {
             if (_signalRLogger != null)
             {
-                await _signalRLogger.SendLogMessage("***SignalR-Log-Hub***", $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
+                await _signalRLogger.SendLogMessage(User.Identity!.Name!, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
             }
         }
     }

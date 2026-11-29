@@ -79,14 +79,14 @@ namespace XRCulture3DReconstruction.Pages
         {
             var userName = User.Identity!.Name!;
             _ = Task.Run(() => processGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, 
-                request.Options, 
-                "***SignalR-Log-Hub***", RootModelsDir));
+                request.Options,
+                userName, RootModelsDir));
 
             return new JsonResult(new
             {
                 success = true,
                 message = "Processing started successfully.",
-                signalRGroupName = "***SignalR-Log-Hub***"
+                signalRGroupName = userName
             });
         }
 
@@ -102,7 +102,7 @@ namespace XRCulture3DReconstruction.Pages
 
             try
             {
-                await _signalRStatus.AddTask(userName, taskId, "***SignalR-Status-Hub***", workflow, model, "Running");
+                await _signalRStatus.AddTask(userName, taskId, userName, workflow, model, "Running");
 
                 using (var gitHub = new GitHub(_taskLogger, _signalRLogger, signalRGroupName))
                 {
@@ -167,9 +167,9 @@ namespace XRCulture3DReconstruction.Pages
                     _taskLogger.Information(message);
             }
 
-            if (_signalRLogger != null && !string.IsNullOrEmpty("***SignalR-Log-Hub***"))
+            if (_signalRLogger != null)
             {
-                await _signalRLogger.SendLogMessage("***SignalR-Log-Hub***", $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
+                await _signalRLogger.SendLogMessage(User.Identity!.Name!, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
             }
         }
 

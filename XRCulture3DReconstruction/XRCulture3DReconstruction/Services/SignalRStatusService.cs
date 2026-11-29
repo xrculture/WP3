@@ -44,7 +44,6 @@ namespace XRCulture3DReconstruction.Services
 
     public class SignalRStatusService : ISignalRStatusService, IDisposable
     {
-        private const string LogGroupName = "***SignalR-Log-Hub***";
         private const string PendingStatus = "Pending";
         private static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(5);
 
@@ -384,7 +383,7 @@ namespace XRCulture3DReconstruction.Services
                 }
                 catch (Exception ex)
                 {
-                    await LogMessage(taskLogger, $"Error executing task {next.TaskId}: {ex.Message}", true);
+                    await LogMessage(next.UserName, taskLogger, $"Error executing task {next.TaskId}: {ex.Message}", true);
                 }
             });
         }
@@ -409,9 +408,9 @@ namespace XRCulture3DReconstruction.Services
                 {
                     // Empty workflow: backward compatibility
                     null or "" or "openMVG-openMVS" => new openMVG_openMVS(
-                        _configuration, taskLogger, _signalRLogger, LogGroupName, taskId,
+                        _configuration, taskLogger, _signalRLogger, taskStatus.UserName, taskId,
                         new Dictionary<string, string> { { "quality", "High" }, { "describerMethod", "AKAZE_FLOAT" } }, modelsDir),
-                    "NeRFStudio" => new NeRFStudio(_configuration, taskLogger, _signalRLogger, LogGroupName, taskId,
+                    "NeRFStudio" => new NeRFStudio(_configuration, taskLogger, _signalRLogger, taskStatus.UserName, taskId,
                     null,
                     modelsDir),
                     _ => null
@@ -419,7 +418,7 @@ namespace XRCulture3DReconstruction.Services
 
                 if (workflow is null)
                 {
-                    await Fail(taskLogger, taskId, "Invalid workflow specified.");
+                    await Fail(taskStatus.UserName, taskLogger, taskId, "Invalid workflow specified.");
                     return;
                 }
 
@@ -437,16 +436,16 @@ namespace XRCulture3DReconstruction.Services
                 }
 
                 SaveFailedModelXml(taskStatus, modelsDir);
-                await Fail(taskLogger, taskId, "Internal error.");
+                await Fail(taskStatus.UserName, taskLogger, taskId, "Internal error.");
             }
             catch (Exception ex)
             {
                 SaveFailedModelXml(taskStatus, modelsDir);
-                await Fail(taskLogger, taskId, ex.Message);
+                await Fail(taskStatus.UserName, taskLogger, taskId, ex.Message);
             }
             finally
             {
-                await CleanUp(taskLogger, dataPath);
+                await CleanUp(taskStatus.UserName, taskLogger, dataPath);
             }
         }
 
@@ -456,13 +455,13 @@ namespace XRCulture3DReconstruction.Services
             _Workflow.SaveModelXml(workflowName, taskStatus.TaskId, taskStatus.Model, modelsDir);
         }
 
-        private async Task Fail(Logger taskLogger, string taskId, string message)
+        private async Task Fail(string userName, Logger taskLogger, string taskId, string message)
         {
-            await LogMessage(taskLogger, message, true);
+            await LogMessage(userName, taskLogger, message, true);
             await CompleteTask(taskId, message, "", "");
         }
 
-        private async Task CleanUp(Logger taskLogger, string dataPath)
+        private async Task CleanUp(string userName, Logger taskLogger, string dataPath)
         {
             try
             {
@@ -473,7 +472,7 @@ namespace XRCulture3DReconstruction.Services
             }
             catch (Exception ex)
             {
-                await LogMessage(taskLogger, ex.Message, true);
+                await LogMessage(userName, taskLogger, ex.Message, true);
             }
         }
 
@@ -481,7 +480,7 @@ namespace XRCulture3DReconstruction.Services
 
         #region Logging
 
-        public async Task LogMessage(Logger? taskLogger, string message, bool error = false)
+        public async Task LogMessage(string userName, Logger? taskLogger, string message, bool error = false)
         {
             if (error)
                 taskLogger?.Error(message);
@@ -490,7 +489,7 @@ namespace XRCulture3DReconstruction.Services
 
             if (_signalRLogger != null)
             {
-                await _signalRLogger.SendLogMessage(LogGroupName, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
+                await _signalRLogger.SendLogMessage(userName, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
             }
         }
 
