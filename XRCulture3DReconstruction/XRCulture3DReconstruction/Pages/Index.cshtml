@@ -200,12 +200,16 @@
         }
     }
 
+    function withCacheBuster(url) {
+        const separator = url.includes('?') ? '&' : '?';
+        return `${url}${separator}v=${Date.now()}`;
+    }
+
     function showResultLinks(taskStatusUpdate) {
         if (taskStatusUpdate.Status === "Completed") {
             const resultDiv = document.getElementById('resultLinks');
-            const cacheBuster = Date.now();
-            const viewLink = `${taskStatusUpdate.ViewUrl}&v=${cacheBuster}`;
-            const downloadLink = `${taskStatusUpdate.DownloadUrl}&v=${cacheBuster}`;
+            const viewLink = withCacheBuster(taskStatusUpdate.ViewUrl);
+            const downloadLink = withCacheBuster(taskStatusUpdate.DownloadUrl);
             resultDiv.innerHTML = `
                 <h5>
                     <a href="${viewLink}" target="_blank">View</a>

@@ -145,8 +145,6 @@ namespace XRCulture3DReconstruction.Pages
             var serializer = new XmlSerializer(typeof(Services.TaskStatus));
             using var stream = System.IO.File.Create(taskXMLPath);
             serializer.Serialize(stream, taskStatus);
-
-            
             await _signalRStatus.AddTask(userName, taskId, userName, workflow, model, "Pending");
 
             return Content(Create3DModelHTTPResponse.SuccessWithParameters.Replace("%PARAMETERS%", $"<TaskId>{taskId}</TaskId>"), "application/xml");

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Serilog;
 using XRCulture3DReconstruction.Hubs;
+using XRCulture3DReconstruction.Pages.Account;
 using XRCulture3DReconstruction.Services;
 
 namespace XRCulture3DReconstruction
@@ -46,10 +47,10 @@ namespace XRCulture3DReconstruction
 
             builder.Services.AddAuthentication(options =>
             {
-                options.DefaultScheme = "XRCulture3DReconstructionCookieAuth";
-                options.DefaultChallengeScheme = "XRCulture3DReconstructionCookieAuth";
+                options.DefaultScheme = LoginModel.AuthenticationScheme;
+                options.DefaultChallengeScheme = LoginModel.AuthenticationScheme;
             })
-            .AddCookie("XRCulture3DReconstructionCookieAuth", options =>
+            .AddCookie(LoginModel.AuthenticationScheme, options =>
             {
                 options.LoginPath = "/Account/Login";
                 options.LogoutPath = "/Account/Logout";

@@ -102,7 +102,7 @@ namespace XRCulture3DReconstruction.Pages
 
             try
             {
-                await _signalRStatus.AddTask(userName, taskId, userName, workflow, model, "Running");
+                await _signalRStatus.AddTask(userName, taskId, signalRGroupName, workflow, model, "Running");
 
                 using (var gitHub = new GitHub(_taskLogger, _signalRLogger, signalRGroupName))
                 {

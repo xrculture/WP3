@@ -51,10 +51,20 @@ namespace XRCulture3DReconstruction.Services
                 return null;
             }
 
-            var root = RootFor(user);
-            var full = Path.GetFullPath(Path.Combine(root, relativeName));
-            var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
-            return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && File.Exists(full) ? full : null;
+            // Admin: legacy root first, then every user folder. User: only their own folder.
+            foreach (var (_, dir) in OwnerFolders(user))
+            {
+                var root = Path.GetFullPath(dir);
+                var full = Path.GetFullPath(Path.Combine(root, relativeName));
+                var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+
+                if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+                {
+                    return full;
+                }
+            }
+
+            return null;
         }
 
         public bool IsAdmin(ClaimsPrincipal user) => user.IsInRole("admin");
