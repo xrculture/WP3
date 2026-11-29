@@ -376,7 +376,7 @@ namespace XRCulture3DReconstruction.Services
 
             _ = Task.Run(async () =>
             {
-                using var taskLogger = _loggerFactory.CreateTaskLogger(next.TaskId);
+                using var taskLogger = _loggerFactory.CreateTaskLogger(next.UserName, next.TaskId);
                 try
                 {
                     await RunTask(taskLogger, next);

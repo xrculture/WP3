@@ -95,7 +95,7 @@ namespace XRCulture3DReconstruction.Pages
             var taskId = Guid.NewGuid().ToString();
             var model = $"https://github.com/{owner}/{repo}/tree/{branch}/{folder}";
 
-            _taskLogger = _loggerFactory.CreateTaskLogger(taskId);
+            _taskLogger = _loggerFactory.CreateTaskLogger(userName, taskId);
 
             Directory.CreateDirectory(rootModelsDir);
             Directory.CreateDirectory(Path.Combine(rootModelsDir, userName));

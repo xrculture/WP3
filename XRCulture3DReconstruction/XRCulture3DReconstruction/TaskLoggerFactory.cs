@@ -17,24 +17,10 @@ namespace XRCulture3DReconstruction
             Directory.CreateDirectory(_rootModelsDir);
         }
 
-        public Logger CreateTaskLogger(string taskId)
+        public Logger CreateTaskLogger(string userName, string taskId)
         {
             var logFileName = $"{taskId}.txt";
-            var logFilePath = Path.Combine(_rootModelsDir, logFileName);
-
-            return new LoggerConfiguration()
-                .WriteTo.File(logFilePath,
-                    outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
-                .CreateLogger();
-        }
-
-        public Logger CreateTaskLogger(string taskId, string taskName)
-        {
-            var sanitizedTaskName = string.Join("_", taskName.Split(Path.GetInvalidFileNameChars()));
-            var logFileName = $"task_{sanitizedTaskName}_{taskId}_{DateTime.Now:yyyyMMdd_HHmmss}.txt";
-            var logFilePath = Path.Combine(_rootModelsDir, "tasks", logFileName);
-
-            Directory.CreateDirectory(Path.Combine(_rootModelsDir, "tasks"));
+            var logFilePath = Path.Combine(_rootModelsDir, userName, logFileName);
 
             return new LoggerConfiguration()
                 .WriteTo.File(logFilePath,
