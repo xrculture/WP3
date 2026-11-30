@@ -5,10 +5,6 @@ VisualStudioVersion = 17.14.36616.10
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "XRCulture3DReconstruction", "XRCulture3DReconstruction\XRCulture3DReconstruction.csproj", "{FA904A09-2DB3-4A90-9C61-A21C19F70FBD}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "XRCultureTestServicesTool", "..\Tools\XRCultureTestServicesTool\XRCultureTestServicesTool\XRCultureTestServicesTool.csproj", "{F5DDAA82-452F-4815-B814-2B348CAB4C14}"
-EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GenerateUserCredentials", "..\Tools\GenerateUserCredentials\GenerateUserCredentials\GenerateUserCredentials.csproj", "{AB2C5ED5-DA93-C9CA-DCBC-DD418A86FD71}"
-EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -19,14 +15,6 @@ Global
 		{FA904A09-2DB3-4A90-9C61-A21C19F70FBD}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{FA904A09-2DB3-4A90-9C61-A21C19F70FBD}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{FA904A09-2DB3-4A90-9C61-A21C19F70FBD}.Release|Any CPU.Build.0 = Release|Any CPU
-		{F5DDAA82-452F-4815-B814-2B348CAB4C14}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{F5DDAA82-452F-4815-B814-2B348CAB4C14}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{F5DDAA82-452F-4815-B814-2B348CAB4C14}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{F5DDAA82-452F-4815-B814-2B348CAB4C14}.Release|Any CPU.Build.0 = Release|Any CPU
-		{AB2C5ED5-DA93-C9CA-DCBC-DD418A86FD71}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{AB2C5ED5-DA93-C9CA-DCBC-DD418A86FD71}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{AB2C5ED5-DA93-C9CA-DCBC-DD418A86FD71}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{AB2C5ED5-DA93-C9CA-DCBC-DD418A86FD71}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
