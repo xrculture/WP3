@@ -31,3 +31,6 @@
 /Tools/XRCultureRegisterTool/.vs/ProjectEvaluation
 /XRCultureServices/.vs/ProjectEvaluation
 /Tools/XRCultureTestServicesTool/.vs/ProjectEvaluation
+/Tools/GenerateUserCredentials/.vs/GenerateUserCredentials
+/Tools/GenerateUserCredentials/GenerateUserCredentials/bin
+/Tools/GenerateUserCredentials/GenerateUserCredentials/obj
