@@ -59,7 +59,7 @@ namespace XRCulture3DReconstruction
                 options.ExpireTimeSpan = TimeSpan.FromDays(14);
                 options.Cookie.SameSite = SameSiteMode.Lax;
                 options.Cookie.SecurePolicy = CookieSecurePolicy.None;
-            }).AddNegotiate();
+            });
             builder.Services.AddHttpContextAccessor();
 
             builder.Services.AddAuthorization(options =>
@@ -116,13 +116,6 @@ namespace XRCulture3DReconstruction
                     options.Conventions.AllowAnonymousToPage("/Index");
                     options.Conventions.AllowAnonymousToPage("/Library");
                 }
-
-                //#todo Remove when Authentication is fully implemented
-                options.Conventions.AllowAnonymousToPage("/logHub");
-                options.Conventions.AllowAnonymousToPage("/statusHub");
-                options.Conventions.AllowAnonymousToPage("/Viewer");
-                options.Conventions.AllowAnonymousToPage("/Storage");
-                options.Conventions.AllowAnonymousToPage("/TaskManager");
 
                 options.Conventions.AllowAnonymousToPage("/Account/Login");
                 options.Conventions.AllowAnonymousToPage("/Account/Logout");

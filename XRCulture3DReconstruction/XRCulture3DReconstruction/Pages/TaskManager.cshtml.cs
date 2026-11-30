@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
@@ -11,6 +12,7 @@ using XRCulture3DReconstruction.Workflows;
 
 namespace XRCulture3DReconstruction.Pages
 {
+    [Authorize]
     [IgnoreAntiforgeryToken]
     public class TaskManagerModel : PageModel
     {
@@ -58,6 +60,12 @@ namespace XRCulture3DReconstruction.Pages
 
         public async Task<IActionResult> OnPostCreate3DModelAsync()
         {
+            // Cross-site forms cannot set custom headers
+            if (!Request.Headers.ContainsKey("X-XRCulture-Client"))
+            {
+                return Content(Create3DModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Missing client header."), "application/xml");
+            }
+
             if (!Request.HasFormContentType)
             {
                 return Content(Create3DModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Content-Type must be multipart/form-data."), "application/xml");

@@ -7,7 +7,7 @@ namespace XRCulture3DReconstruction.Services
 
     /// <summary>
     /// Accounts file (TAB separated, one account per line): username, BCrypt hash, role (admin|user).
-    /// Lines starting with '#' are comments. The file is reloaded when it changes.
+    /// Lines starting with '#' are comments.
     /// </summary>
     public class AccountStore
     {
@@ -39,7 +39,6 @@ namespace XRCulture3DReconstruction.Services
             }
         }
 
-        /// <summary>Returns the account when the credentials are valid, otherwise null.</summary>
         public Account? Validate(string userName, string password)
         {
             var accounts = Load();
@@ -88,7 +87,7 @@ namespace XRCulture3DReconstruction.Services
                         var name = parts[0].Trim();
                         var role = parts[2].Trim().ToLowerInvariant();
 
-                        // The name is also a folder name, so it must be a safe single path segment
+                        // The name is also a folder name, so it must be a safe path part
                         if (!IsValidUserName(name) || role is not (AdminRole or UserRole))
                         {
                             _logger.LogWarning("Skipping invalid account '{UserName}'", name);
