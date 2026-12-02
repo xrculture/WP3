@@ -162,11 +162,14 @@ namespace XRCulture3DReconstruction
 
             // Don't redirect to HTTPS on Linux (Docker) - requires certificates to be set up, which is not common in development environments.
             // In production, HTTPS should be handled by a reverse proxy like Nginx or Traefik.
+            // See: https://learn.microsoft.com/en-us/aspnet/core/security/enforcing-ssl?view=aspnetcore-8.0&tabs=visual-studio#use-https-redirection-middleware
+            // For Android, HTTPS is not required for local development, but it is recommended for production.
+#if !DEBUG
             if (!isLinuxPlatform)
             {
                 app.UseHttpsRedirection();
             }
-
+#endif
             app.UseStaticFiles();
 
             var extensionProvider = new FileExtensionContentTypeProvider();
