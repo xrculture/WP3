@@ -1,185 +1,201 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
-using System.Collections.Concurrent;
+using Microsoft.AspNetCore.WebUtilities;
+using System.Security;
 using System.Xml;
-using XRCulture3DReconstruction;
+using System.Xml.Linq;
+using XRCulture3DReconstruction.Services;
 
 namespace XRCulture3DReconstruction.Pages
 {
     [Authorize]
     [IgnoreAntiforgeryToken]
+    [BindProperties(SupportsGet = true)]
     public class ViewerModel : PageModel
     {
-        private readonly ILogger<ViewerModel> _logger;
-        private readonly IConfiguration _configuration;
+        private const int MaxRequestXmlLength = 1_000_000; // 1 MB
+        private const string XmlContentType = "application/xml";
+        private static readonly string[] AllowedUploadExtensions = [".zip", ".binz"];
 
-        public ViewerModel(ILogger<ViewerModel> logger, IConfiguration configuration)
+        private readonly ILogger<ViewerModel> _logger;
+        private readonly ModelAccess _modelAccess;
+
+        public ViewerModel(ILogger<ViewerModel> logger, ModelAccess modelAccess)
         {
             _logger = logger;
-            _configuration = configuration;
+            _modelAccess = modelAccess;
         }
 
-        [BindProperty(SupportsGet = true)]
         public string? Model { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public bool? ShowSettingsPanel { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public bool? ShowFaces { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public bool? ShowWireframes { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public bool? ShowLines { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public bool? ShowPoints { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public bool? ShowModelCS { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public bool? ShowWorldCS { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public bool? ShowNavigator { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public string? BackgroundColor { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public string? SelectionColor { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public string? Rotation { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public string? EyeVector { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public string? TargetVector { get; set; }
-
-        [BindProperty(SupportsGet = true)]
         public string? UpVector { get; set; }
 
-        public void OnGet()
+        /// <summary>URL of the embedded viewer (not bound: the setter is private).</summary>
+        public string ViewerUrl { get; private set; } = string.Empty;
+
+        public IActionResult OnGet()
         {
-            // Default model if none is provided #todo: set default model
-            //if (string.IsNullOrEmpty(Model))
-            //{
-            //    Model = "f7aa9163-2d18-404c-a2ef-65693a5960d6.binz";
-            //}
+            // #todo: set a default model when none is provided
+            if (!string.IsNullOrEmpty(Model) && _modelAccess.Resolve(User, Model) is null)
+            {
+                // Same answer for "missing" and "not yours", so file names are not revealed
+                _logger.LogWarning("User {User} requested unavailable model '{Model}'", User.Identity?.Name, Model);
+                return NotFound();
+            }
+
+            ViewerUrl = BuildViewerUrl();
+            return Page();
         }
 
         /*
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+        <?xml version="1.0" encoding="UTF-8"?>
         <ViewModelRequest>
             <Name>%NAME%</Name>
-                <Parameters>%PARAMETERS%</Parameters>
-        </ViewModelRequest>";
+            <Parameters>%PARAMETERS%</Parameters>
+        </ViewModelRequest>
         */
         public async Task<IActionResult> OnPostViewModelAsync()
         {
             if (!Request.HasFormContentType)
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Content-Type must be multipart/form-data."));
+                return XmlBadRequest("Content-Type must be multipart/form-data.");
 
             var form = await Request.ReadFormAsync();
 
-            // Get XML request part
-            var xmlRequest = form.Files.FirstOrDefault(f => f.Name == "request");
-            string? xmlString = null;
-            if (xmlRequest != null)
+            // XML request part: either a file or a plain form field
+            string xmlString;
+            var requestFile = form.Files.GetFile("request");
+            if (requestFile != null)
             {
-                using var reader = new StreamReader(xmlRequest.OpenReadStream());
+                if (requestFile.Length > MaxRequestXmlLength)
+                    return XmlBadRequest("XML request is too large. Maximum size is 1 MB.");
+
+                using var reader = new StreamReader(requestFile.OpenReadStream());
                 xmlString = await reader.ReadToEndAsync();
             }
-            else if (form.TryGetValue("request", out var xmlField))
+            else
             {
-                xmlString = xmlField.ToString();
+                xmlString = form["request"].ToString();
             }
-            if (string.IsNullOrEmpty(xmlString))
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Missing XML request part."));
 
-            // Validate XML
-            if (!xmlString.Trim().StartsWith("<?xml", StringComparison.OrdinalIgnoreCase))
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Invalid XML format."));
-            if (!xmlString.Contains("<ViewModelRequest", StringComparison.OrdinalIgnoreCase))
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "XML does not contain <ViewModelRequest> element."));
-            if (!xmlString.Contains("<Name", StringComparison.OrdinalIgnoreCase))
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "XML does not contain <Name> element."));
-            if (!xmlString.Contains("<Parameters", StringComparison.OrdinalIgnoreCase))
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "XML does not contain <Parameters> element."));
+            if (string.IsNullOrWhiteSpace(xmlString))
+                return XmlBadRequest("Missing XML request part.");
+            if (xmlString.Length > MaxRequestXmlLength)
+                return XmlBadRequest("XML request is too large. Maximum size is 1 MB.");
 
-            // Validate XML structure
-            if (xmlString.Length > 1000000) // 1 MB limit
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "XML request is too large. Maximum size is 1 MB."));
+            var requestError = ValidateViewModelRequest(xmlString);
+            if (requestError != null)
+                return XmlBadRequest(requestError);
 
-            XmlDocument viewModelRequestXml = new();
+            // Zip file part
+            var zipFile = form.Files.GetFile("file");
+            if (zipFile == null || zipFile.Length == 0)
+                return XmlBadRequest("Missing or empty zip file.");
+
+            if (zipFile.ContentType != "application/zip")
+                return XmlBadRequest("Invalid file type. Expected application/zip.");
+
+            var extension = Path.GetExtension(zipFile.FileName).ToLowerInvariant();
+            if (!AllowedUploadExtensions.Contains(extension))
+                return XmlBadRequest($"Invalid file extension. Allowed: {string.Join(", ", AllowedUploadExtensions)}.");
+
+            // Save into the caller's own folder, so the usual access rules apply to it
+            var resultId = Guid.NewGuid().ToString();
+            var fileName = resultId + extension;
+            var targetPath = Path.Combine(_modelAccess.EnsureOutputDir(User), fileName);
+
+            await using (var fs = System.IO.File.Create(targetPath))
+            {
+                await zipFile.CopyToAsync(fs);
+            }
+
+            _logger.LogInformation("User {User} uploaded {File}", User.Identity?.Name, fileName);
+
+            // #todo: check the file extension and extract if needed
+
+            var viewUrl = Url.Page("/Viewer", pageHandler: null, values: new { model = fileName },
+                protocol: Request.Scheme, host: Request.Host.ToString());
+
+            var response = ViewModelHTTPResponse.SuccessWithParameters.Replace("%PARAMETERS%",
+                $"<ResultId>{resultId}</ResultId><URL>{SecurityElement.Escape(viewUrl)}</URL>");
+
+            return Content(response, XmlContentType);
+        }
+
+        /// <summary>Returns an error message, or null when the request is valid.</summary>
+        private static string? ValidateViewModelRequest(string xml)
+        {
+            if (!xml.TrimStart().StartsWith("<?xml", StringComparison.OrdinalIgnoreCase))
+                return "Invalid XML format.";
+
+            XElement? root;
             try
             {
-                viewModelRequestXml.LoadXml(xmlString);
-                var root = viewModelRequestXml.DocumentElement;
-                if (root == null || root.Name != "ViewModelRequest")
-                    return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "XML root element must be <ViewModelRequest>."));
-                if (root.SelectSingleNode("Name") == null)
-                    return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "XML must contain <Name> element."));
-                if (root.SelectSingleNode("Parameters") == null)
-                    return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "XML must contain <Parameters> element."));
+                // DTDs are prohibited: protects against entity expansion attacks
+                var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+                using var xmlReader = XmlReader.Create(new StringReader(xml), settings);
+                root = XDocument.Load(xmlReader).Root;
             }
             catch (XmlException ex)
             {
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", $"Invalid XML format: {ex.Message}"));
+                return $"Invalid XML format: {ex.Message}";
             }
 
-            var model = viewModelRequestXml.SelectSingleNode("//ViewModelRequest/Name")?.InnerText;
-            if (string.IsNullOrEmpty(model))
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Bad request: 'Name'."));
+            if (root is not { Name.LocalName: "ViewModelRequest" })
+                return "XML root element must be <ViewModelRequest>.";
 
-            // Get zip file part
-            var zipFile = form.Files.FirstOrDefault(f => f.Name == "file");
-            if (zipFile == null || zipFile.Length == 0)
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Missing or empty zip file."));
+            var name = root.Element("Name");
+            if (name == null)
+                return "XML must contain <Name> element.";
+            if (root.Element("Parameters") == null)
+                return "XML must contain <Parameters> element.";
+            if (string.IsNullOrEmpty(name.Value))
+                return "Bad request: 'Name'.";
 
-            if (zipFile.ContentType != "application/zip")
-                return Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Invalid file type. Expected application/zip."));
-
-            var viewerPath = _configuration["Paths:Viewer"];
-            if (string.IsNullOrEmpty(viewerPath))
-            {
-                return Content(ViewModelHTTPResponse.ServerError.Replace("%MESSAGE%", "Viewer path is not configured."), "application/xml");
-            }
-
-            var dataDir = Path.Combine(viewerPath, @"data");
-
-            // Save zip
-            var resultId = Guid.NewGuid().ToString();
-            var tempZipPath = Path.Combine(dataDir, $"{resultId}{Path.GetExtension(zipFile.FileName)}");
-            using (var fs = System.IO.File.Create(tempZipPath))
-            using (var zipStream = zipFile.OpenReadStream())
-            {
-                await zipStream.CopyToAsync(fs);
-            }
-
-            //# todo:check file extension and extract if needed
-            //var extractDir = Path.Combine(Path.GetTempPath(), resultId);
-            //Directory.CreateDirectory(extractDir);
-            //System.IO.Compression.ZipFile.ExtractToDirectory(tempZipPath, extractDir);
-            //System.IO.File.Delete(tempZipPath);
-
-            var serviceUrl = GetServiceRootUrl();
-            var response = ViewModelHTTPResponse.SuccessWithParameters.Replace("%PARAMETERS%",
-                $"<ResultId>{resultId}</ResultId><URL>{serviceUrl}Viewer?model={resultId}{Path.GetExtension(zipFile.FileName)}</URL>");
-
-            return Content(response, "application/xml");
+            return null;
         }
 
-        private string GetServiceRootUrl()
+        private string BuildViewerUrl()
         {
-            var request = HttpContext.Request;
-            return $"{request.Scheme}://{request.Host}{request.PathBase}/";
+            var query = new Dictionary<string, string?>
+            {
+                ["model"] = Model,
+                ["showSettingsPanel"] = ToQuery(ShowSettingsPanel),
+                ["showFaces"] = ToQuery(ShowFaces),
+                ["showWireframes"] = ToQuery(ShowWireframes),
+                ["showLines"] = ToQuery(ShowLines),
+                ["showPoints"] = ToQuery(ShowPoints),
+                ["showModelCS"] = ToQuery(ShowModelCS),
+                ["showWorldCS"] = ToQuery(ShowWorldCS),
+                ["showNavigator"] = ToQuery(ShowNavigator),
+                ["backgroundColor"] = BackgroundColor,
+                ["selectionColor"] = SelectionColor,
+                ["rotation"] = Rotation,
+                ["eyeVector"] = EyeVector,
+                ["targetVector"] = TargetVector,
+                ["upVector"] = UpVector,
+            };
+
+            return QueryHelpers.AddQueryString(
+                Url.Content("~/viewer/viewer.html"),
+                query.Where(kv => !string.IsNullOrEmpty(kv.Value)));
+
+            static string? ToQuery(bool? value) => value is null ? null : value.Value ? "true" : "false";
         }
+
+        private ContentResult XmlBadRequest(string message) =>
+            Content(ViewModelHTTPResponse.BadRequest.Replace("%MESSAGE%", SecurityElement.Escape(message)), XmlContentType);
     }
 }

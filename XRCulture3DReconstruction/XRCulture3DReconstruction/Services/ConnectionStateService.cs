@@ -4,10 +4,10 @@ namespace XRCulture3DReconstruction.Services
 {
     public interface IConnectionStateService
     {
-        Task AddConnectionToGroup(string connectionId, string groupName);
-        Task RemoveConnectionFromGroup(string connectionId, string groupName);
+        Task AddConnectionToGroup(string connectionId, string signalRGroupName);
+        Task RemoveConnectionFromGroup(string connectionId, string signalRGroupName);
         Task RemoveConnection(string connectionId);
-        Task<IEnumerable<string>> GetConnectionsInGroup(string groupName);
+        Task<IEnumerable<string>> GetConnectionsInGroup(string signalRGroupName);
         Task<string?> GetUserFromConnection(string connectionId);
     }
 
@@ -19,29 +19,29 @@ namespace XRCulture3DReconstruction.Services
         private readonly ConcurrentDictionary<string, string> _connectionUsers = new();
         private readonly object _lock = new();
 
-        public Task AddConnectionToGroup(string connectionId, string groupName)
+        public Task AddConnectionToGroup(string connectionId, string signalRGroupName)
         {
             lock (_lock)
             {
-                _groupConnections.AddOrUpdate(groupName, 
+                _groupConnections.AddOrUpdate(signalRGroupName, 
                     new HashSet<string> { connectionId },
                     (key, existing) => { existing.Add(connectionId); return existing; });
                 
-                _connectionGroups[connectionId] = groupName;
+                _connectionGroups[connectionId] = signalRGroupName;
             }
             return Task.CompletedTask;
         }
 
-        public Task RemoveConnectionFromGroup(string connectionId, string groupName)
+        public Task RemoveConnectionFromGroup(string connectionId, string signalRGroupName)
         {
             lock (_lock)
             {
-                if (_groupConnections.TryGetValue(groupName, out var connections))
+                if (_groupConnections.TryGetValue(signalRGroupName, out var connections))
                 {
                     connections.Remove(connectionId);
                     if (!connections.Any())
                     {
-                        _groupConnections.TryRemove(groupName, out _);
+                        _groupConnections.TryRemove(signalRGroupName, out _);
                     }
                 }
                 _connectionGroups.TryRemove(connectionId, out _);
@@ -53,14 +53,14 @@ namespace XRCulture3DReconstruction.Services
         {
             lock (_lock)
             {
-                if (_connectionGroups.TryRemove(connectionId, out var groupName))
+                if (_connectionGroups.TryRemove(connectionId, out var signalRGroupName))
                 {
-                    if (_groupConnections.TryGetValue(groupName, out var connections))
+                    if (_groupConnections.TryGetValue(signalRGroupName, out var connections))
                     {
                         connections.Remove(connectionId);
                         if (!connections.Any())
                         {
-                            _groupConnections.TryRemove(groupName, out _);
+                            _groupConnections.TryRemove(signalRGroupName, out _);
                         }
                     }
                 }
@@ -69,9 +69,9 @@ namespace XRCulture3DReconstruction.Services
             return Task.CompletedTask;
         }
 
-        public Task<IEnumerable<string>> GetConnectionsInGroup(string groupName)
+        public Task<IEnumerable<string>> GetConnectionsInGroup(string signalRGroupName)
         {
-            _groupConnections.TryGetValue(groupName, out var connections);
+            _groupConnections.TryGetValue(signalRGroupName, out var connections);
             return Task.FromResult(connections?.AsEnumerable() ?? Enumerable.Empty<string>());
         }
 

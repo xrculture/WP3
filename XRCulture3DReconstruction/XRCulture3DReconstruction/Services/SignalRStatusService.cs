@@ -1,24 +1,23 @@
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.Extensions.FileProviders;
 using Newtonsoft.Json;
-using Serilog;
 using Serilog.Core;
 using System.Collections.Concurrent;
-using System.Threading.Tasks;
-using System.Xml;
+using System.Globalization;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Xml.Linq;
 using System.Xml.Serialization;
 using XRCulture3DReconstruction.Hubs;
-using XRCulture3DReconstruction.Pages;
 using XRCulture3DReconstruction.Workflows;
-using static System.Runtime.InteropServices.JavaScript.JSType;
 
 namespace XRCulture3DReconstruction.Services
 {
     public record TaskStatus(
+        string UserName,
         string TaskId,
-        string GroupName,
+        string SignalRGroupName,
         string Workflow,
-        string Model,       
+        string Model,
         string Status = "Pending",
         string Error = "",
         int Progress = 0,
@@ -26,31 +25,27 @@ namespace XRCulture3DReconstruction.Services
         string DownloadUrl = "",
         DateTime LastUpdated = default)
     {
-        public TaskStatus() : this(string.Empty, string.Empty, string.Empty, string.Empty) { }
+        public TaskStatus() : this(string.Empty, string.Empty, string.Empty, string.Empty, string.Empty) { }
     }
 
     public interface ISignalRStatusService
     {
-        Task AddTask(string taskId, string groupName, string workflow, string model, string status);
+        Task AddTask(string userName, string taskId, string signalRGroupName, string workflow, string model, string status);
         Task UpdateTask(string taskId, string status);
         Task CompleteTask(string taskId, string error, string viewUrl, string downloadUrl);
         Task RemoveTask(string taskId);
         Task<ICollection<TaskStatus>> GetTasks();
         Task<TaskStatus?> GetTask(string taskId);
-        Task<IList<TaskStatus>> GetRunningTasks();
-        Task<int> GetActiveConnectionsCount(string groupName);
-        Task SendStatusUpdate(string groupName, string message);
-        Task SendStatusUpdate(string groupName, string message, object data);
+        Task<IList<TaskStatus>> GetRunningTasks(string? userName = null);
+        Task<int> GetActiveConnectionsCount(string signalRGroupName);
+        Task SendStatusUpdate(string signalRGroupName, string message);
+        Task SendStatusUpdate(string signalRGroupName, string message, object data);
     }
 
-    public class SignalRStatusService : ISignalRStatusService
+    public class SignalRStatusService : ISignalRStatusService, IDisposable
     {
-        private readonly IConfiguration _configuration;
-        private readonly IHubContext<StatusHub> _hubContext;
-        private readonly IConnectionStateService _connectionState;
-        private readonly TaskLoggerFactory _loggerFactory;
-        private readonly ISignalRLoggerService _signalRLogger;
-        private readonly ConcurrentDictionary<string, TaskStatus> _tasks = new();
+        private const string PendingStatus = "Pending";
+        private static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(5);
 
         private static readonly HashSet<string> TerminalStatuses = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -62,10 +57,18 @@ namespace XRCulture3DReconstruction.Services
             "Running", "Processing", "Uploading"
         };
 
+        private readonly IConfiguration _configuration;
+        private readonly IHubContext<StatusHub> _hubContext;
+        private readonly IConnectionStateService _connectionState;
+        private readonly TaskLoggerFactory _loggerFactory;
+        private readonly ISignalRLoggerService _signalRLogger;
+        private readonly ConcurrentDictionary<string, TaskStatus> _tasks = new();
+        private readonly CancellationTokenSource _cts = new();
+
         public SignalRStatusService(
-            IConfiguration configuration, 
-            IHubContext<StatusHub> hubContext, 
-            IConnectionStateService connectionState, 
+            IConfiguration configuration,
+            IHubContext<StatusHub> hubContext,
+            IConnectionStateService connectionState,
             TaskLoggerFactory loggerFactory,
             ISignalRLoggerService signalRLogger)
         {
@@ -77,32 +80,73 @@ namespace XRCulture3DReconstruction.Services
 
             LoadTasks();
 
-            _ = Task.Run(async () => await ExecuteTask());
+            _ = Task.Run(() => ProcessQueueAsync(_cts.Token));
         }
 
-        public async Task AddTask(string taskId, string groupName, string workflow, string model, string status)
+        public void Dispose()
         {
-            if (string.IsNullOrEmpty(taskId))
-            {
-                throw new ArgumentException("TaskId cannot be null or empty.");
-            }
+            _cts.Cancel();
+            _cts.Dispose();
+        }
 
-            if (string.IsNullOrEmpty(groupName))
-            {
-                throw new ArgumentException("groupName cannot be null or empty.");
-            }
+        #region Configuration
 
-            if (string.IsNullOrEmpty(model))
-            {
-                throw new ArgumentException("Model cannot be null or empty.");
-            }
+        private static string StorageSection =>
+            RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? "FileStorageLinux" : "FileStorage";
 
-            if (string.IsNullOrEmpty(status))
-            {
-                throw new ArgumentException("Status cannot be null or empty.");
-            }
+        private string TasksDir => _configuration[$"{StorageSection}:TasksDir"]!;
+        private string RootModelsDir => _configuration[$"{StorageSection}:ModelsDir"]!;
 
-            var newTask = new TaskStatus(taskId, groupName, workflow, model,  status, "", 0, "", "", DateTime.UtcNow);
+        #endregion
+
+        #region Task state
+
+        private static bool IsRunning(TaskStatus task) =>
+            !string.IsNullOrEmpty(task.Status) && RunningStatuses.Contains(task.Status);
+
+        private IEnumerable<TaskStatus> RunningTasks(string? userName = null) =>
+            _tasks.Values.Where(t => IsRunning(t) && IsOwnedBy(t, userName));
+
+        private static bool IsOwnedBy(TaskStatus task, string? userName) =>
+            userName is null || string.Equals(task.UserName, userName, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Atomically replaces a task. Returns the new value, or null when <paramref name="mutate"/> returns null (no change).
+        /// </summary>
+        private TaskStatus? Mutate(string taskId, Func<TaskStatus, TaskStatus?> mutate)
+        {
+            while (true)
+            {
+                if (!_tasks.TryGetValue(taskId, out var existing))
+                {
+                    throw new InvalidOperationException($"Task with ID '{taskId}' not found.");
+                }
+
+                var updated = mutate(existing);
+                if (updated is null || _tasks.TryUpdate(taskId, updated, existing))
+                {
+                    return updated;
+                }
+            }
+        }
+
+        public async Task AddTask(string userName, string taskId, string signalRGroupName, string workflow, string model, string status)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(userName);
+            ArgumentException.ThrowIfNullOrEmpty(taskId);
+            ArgumentException.ThrowIfNullOrEmpty(signalRGroupName);
+            ArgumentException.ThrowIfNullOrEmpty(model);
+            ArgumentException.ThrowIfNullOrEmpty(status);
+
+            var newTask = new TaskStatus(
+                UserName: userName,
+                TaskId: taskId,
+                SignalRGroupName: signalRGroupName,
+                Workflow: workflow,
+                Model: model,
+                Status: status,
+                LastUpdated: DateTime.UtcNow);
+
             if (!_tasks.TryAdd(taskId, newTask))
             {
                 throw new InvalidOperationException($"Task with ID '{taskId}' already exists.");
@@ -113,102 +157,41 @@ namespace XRCulture3DReconstruction.Services
 
         public async Task UpdateTask(string taskId, string status)
         {
-            if (string.IsNullOrEmpty(taskId))
-            {
-                throw new ArgumentException("TaskId cannot be null or empty.");
-            }
+            ArgumentException.ThrowIfNullOrEmpty(taskId);
 
-            TaskStatus? taskStatusUpdated = null;
-
-            try
+            var updated = Mutate(taskId, t => t with { Status = status, LastUpdated = DateTime.UtcNow });
+            if (updated != null)
             {
-                _tasks.AddOrUpdate(
-                    taskId,
-                    // Add factory
-                    key => throw new InvalidOperationException($"Task with ID '{taskId}' not found."),
-                    // Update factory
-                    (key, existingTask) =>
-                    {
-                        taskStatusUpdated = existingTask with
-                        {
-                            Status = status,
-                            LastUpdated = DateTime.UtcNow
-                        };
-                        return taskStatusUpdated;
-                    });
-
-                if (taskStatusUpdated != null)
-                {
-                    await SendTaskStatusUpdate(taskStatusUpdated);
-                }
-            }
-            catch (InvalidOperationException)
-            {
-                // Task not found
-                throw;
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidOperationException($"Failed to complete task '{taskId}': {ex.Message}", ex);
+                await SendTaskStatusUpdate(updated);
             }
         }
 
         public async Task CompleteTask(string taskId, string error, string viewUrl, string downloadUrl)
         {
-            if (string.IsNullOrEmpty(taskId))
-            {
-                throw new ArgumentException("TaskId cannot be null or empty.");
-            }
-
-            TaskStatus? taskStatusUpdated = null;
+            ArgumentException.ThrowIfNullOrEmpty(taskId);
 
             try
             {
-                _tasks.AddOrUpdate(
-                    taskId,
-                    // Add factory
-                    key => throw new InvalidOperationException($"Task with ID '{taskId}' not found."),
-                    // Update factory
-                    (key, existingTask) =>
+                var succeeded = string.IsNullOrEmpty(error);
+                var updated = Mutate(taskId, t => TerminalStatuses.Contains(t.Status)
+                    ? null // already in a terminal state
+                    : t with
                     {
-                        // Already in terminal state
-                        if (TerminalStatuses.Contains(existingTask.Status))
-                        {
-                            return existingTask;
-                        }
-
-                        taskStatusUpdated = existingTask with
-                        {
-                            Status = string.IsNullOrEmpty(error) ? "Completed" : "Error",
-                            Error = error ?? string.Empty,
-                            ViewUrl = viewUrl ?? string.Empty,
-                            DownloadUrl = downloadUrl ?? string.Empty,
-                            Progress = string.IsNullOrEmpty(error) ? 100 : existingTask.Progress,
-                            LastUpdated = DateTime.UtcNow
-                        };
-                        return taskStatusUpdated;
+                        Status = succeeded ? "Completed" : "Error",
+                        Error = error ?? string.Empty,
+                        ViewUrl = viewUrl ?? string.Empty,
+                        DownloadUrl = downloadUrl ?? string.Empty,
+                        Progress = succeeded ? 100 : t.Progress,
+                        LastUpdated = DateTime.UtcNow
                     });
 
-                if (taskStatusUpdated != null)
+                if (updated != null)
                 {
-                    var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-                    var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-                    var tasksDir = _configuration[$"{fileStorage}:TasksDir"]!;
-                    var taskXMLPath = Path.Combine(tasksDir, $"{taskId}.xml");
-                    var serializer = new XmlSerializer(typeof(Services.TaskStatus));
-                    using var stream = System.IO.File.Create(taskXMLPath);
-                    serializer.Serialize(stream, taskStatusUpdated);
-
-                    await SendTaskStatusUpdate(taskStatusUpdated);
+                    SaveTask(updated);
+                    await SendTaskStatusUpdate(updated);
                 }
             }
-            catch (InvalidOperationException)
-            {
-                // Task not found
-                throw;
-            }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not InvalidOperationException)
             {
                 throw new InvalidOperationException($"Failed to complete task '{taskId}': {ex.Message}", ex);
             }
@@ -216,274 +199,311 @@ namespace XRCulture3DReconstruction.Services
 
         public async Task RemoveTask(string taskId)
         {
-            if (string.IsNullOrEmpty(taskId))
-            {
-                throw new ArgumentException("TaskId cannot be null or empty.");
-            }
+            ArgumentException.ThrowIfNullOrEmpty(taskId);
 
-            bool taskRemoved = _tasks.TryRemove(taskId, out var taskStatus);
-            if (taskRemoved && (taskStatus != null))
+            if (_tasks.TryRemove(taskId, out var removed))
             {
-                string statusJSON = JsonConvert.SerializeObject(new
+                var statusJson = JsonConvert.SerializeObject(new
                 {
                     status = _tasks.IsEmpty ? "idle" : "busy",
                     tasks = _tasks
-                }, Newtonsoft.Json.Formatting.Indented);
+                }, Formatting.Indented);
 
-                await SendStatusUpdate(taskStatus.GroupName, statusJSON);
+                await SendStatusUpdate(removed.SignalRGroupName, statusJson);
             }
         }
 
-        public Task<ICollection<TaskStatus>> GetTasks()
-        {
-            return Task.FromResult(_tasks.Values);
-        }
+        public Task<ICollection<TaskStatus>> GetTasks() =>
+            Task.FromResult<ICollection<TaskStatus>>(_tasks.Values.ToList());
 
         public Task<TaskStatus?> GetTask(string taskId)
         {
-            if (string.IsNullOrEmpty(taskId))
-            {
-                throw new ArgumentException("TaskId cannot be null or empty.");
-            }
+            ArgumentException.ThrowIfNullOrEmpty(taskId);
 
-            _tasks.TryGetValue(taskId, out var taskStatus);
-            return Task.FromResult(taskStatus);
+            _tasks.TryGetValue(taskId, out var task);
+            return Task.FromResult(task);
         }
 
-        public Task<IList<TaskStatus>> GetRunningTasks()
+        /// <param name="userName">Only tasks of this user. Null returns the tasks of all users (admin).</param>
+        public Task<IList<TaskStatus>> GetRunningTasks(string? userName = null) =>
+            Task.FromResult<IList<TaskStatus>>(RunningTasks(userName).ToList());
+
+        #endregion
+
+        #region Persistence
+
+        private void SaveTask(TaskStatus task)
         {
-            var runningTasks = _tasks.Values
-                .Where(t => !string.IsNullOrEmpty(t.Status) && RunningStatuses.Contains(t.Status))
-                .ToList();
+            Directory.CreateDirectory(TasksDir);
 
-            return Task.FromResult<IList<TaskStatus>>(runningTasks);
-        }
-
-        public async Task<int> GetActiveConnectionsCount(string groupName)
-        {
-            var connections = await _connectionState.GetConnectionsInGroup(groupName);
-            return connections.Count();
-        }
-
-        public async Task SendStatusUpdate(string groupName, string message)
-        {
-            var connections = await _connectionState.GetConnectionsInGroup(groupName);
-            if (connections.Any())
-            {
-                await _hubContext.Clients.Group(groupName).SendAsync("ReceiveStatusUpdate", message);
-            }
-        }
-
-        public async Task SendStatusUpdate(string groupName, string message, object data)
-        {
-            var connections = await _connectionState.GetConnectionsInGroup(groupName);
-            if (connections.Any())
-            {
-                await _hubContext.Clients.Group(groupName).SendAsync("ReceiveStatusUpdate", message, data);
-            }
-        }
-
-        private async Task SendTaskStatusUpdate(TaskStatus taskStatus)
-        {
-            var runningTasks = _tasks.Values
-                .Where(t => !string.IsNullOrEmpty(t.Status) && RunningStatuses.Contains(t.Status))
-                .ToList();
-
-            string statusJSON = JsonConvert.SerializeObject(new
-            {
-                status = runningTasks.Count() > 0 ? "busy" : "idle",
-                runningTasks,
-                taskStatusUpdate = taskStatus,
-            }, Newtonsoft.Json.Formatting.Indented);
-
-            await SendStatusUpdate(taskStatus.GroupName, statusJSON);
+            var serializer = new XmlSerializer(typeof(TaskStatus));
+            using var stream = File.Create(Path.Combine(TasksDir, $"{task.TaskId}.xml"));
+            serializer.Serialize(stream, task);
         }
 
         private void LoadTasks()
         {
-            var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-            var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-            var provider = new PhysicalFileProvider(_configuration[$"{fileStorage}:TasksDir"]!);
-            var taskXMLs = provider.GetDirectoryContents("/").Where((fileInfo) =>
+            var tasksDir = TasksDir;
+            if (!Directory.Exists(tasksDir))
             {
-                if (fileInfo.IsDirectory)
-                    return false;
+                return;
+            }
 
-                if (!fileInfo.Name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                    return false;
-
-                return true;
-            });
-
-            List<TaskStatus> xmlTasks = new();
-            foreach (var taskXML in taskXMLs)
+            foreach (var file in Directory.EnumerateFiles(tasksDir, "*.xml"))
             {
-                if (taskXML?.PhysicalPath != null)
+                var id = Path.GetFileNameWithoutExtension(file);
+                if (string.IsNullOrEmpty(id))
                 {
-                    XmlDocument xmlDoc = new XmlDocument();
-                    xmlDoc.Load(taskXML.PhysicalPath);
+                    continue;
+                }
 
-                    var id = Path.GetFileNameWithoutExtension(taskXML.Name);
-                    if (string.IsNullOrEmpty(id))
-                    {
-                        continue;
-                    }
+                try
+                {
+                    var root = XDocument.Load(file).Root;
+                    string Get(string name, string fallback) => root?.Element(name)?.Value ?? fallback;
 
                     _tasks.TryAdd(id, new TaskStatus
                     {
+                        UserName = Get(nameof(TaskStatus.UserName), string.Empty),
                         TaskId = id,
-                        GroupName = xmlDoc.SelectSingleNode("//TaskStatus/GroupName")?.InnerText ?? "Unknown",
-                        Model = xmlDoc.SelectSingleNode("//TaskStatus/Model")?.InnerText ?? "Unknown",
-                        Status = xmlDoc.SelectSingleNode("//TaskStatus/Status")?.InnerText ?? "Pending",
-                        Error = xmlDoc.SelectSingleNode("//TaskStatus/Error")?.InnerText ?? "",
-                        Progress = int.TryParse(xmlDoc.SelectSingleNode("//TaskStatus/Progress")?.InnerText, out var progress) ? progress : 0,
-                        ViewUrl = xmlDoc.SelectSingleNode("//TaskStatus/ViewUrl")?.InnerText ?? "",
-                        DownloadUrl = xmlDoc.SelectSingleNode("//TaskStatus/DownloadUrl")?.InnerText ?? "",
-                        LastUpdated = xmlDoc.SelectSingleNode("//TaskStatus/LastUpdated")?.InnerText != null
-                            ? DateTime.Parse(xmlDoc.SelectSingleNode("//TaskStatus/LastUpdated")!.InnerText)
-                            : DateTime.UtcNow
+                        SignalRGroupName = Get(nameof(TaskStatus.SignalRGroupName), "Unknown"),
+                        Workflow = Get(nameof(TaskStatus.Workflow), string.Empty),
+                        Model = Get(nameof(TaskStatus.Model), "Unknown"),
+                        Status = Get(nameof(TaskStatus.Status), PendingStatus),
+                        Error = Get(nameof(TaskStatus.Error), string.Empty),
+                        Progress = int.TryParse(Get(nameof(TaskStatus.Progress), "0"), out var progress) ? progress : 0,
+                        ViewUrl = Get(nameof(TaskStatus.ViewUrl), string.Empty),
+                        DownloadUrl = Get(nameof(TaskStatus.DownloadUrl), string.Empty),
+                        LastUpdated = DateTime.TryParse(Get(nameof(TaskStatus.LastUpdated), string.Empty),
+                            CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastUpdated)
+                            ? lastUpdated
+                            : DateTime.UtcNow,                        
                     });
+                }
+                catch (Exception ex)
+                {
+                    // A corrupt task file must not prevent the application from starting
+                    Serilog.Log.Error(ex, "Failed to load task file '{File}'", file);
                 }
             }
         }
 
-        public async Task ExecuteTask()
-        {
-            while (true)
-            {
-                var runningTasks = _tasks.Values
-                .Where(t => !string.IsNullOrEmpty(t.Status) && RunningStatuses.Contains(t.Status))
-                .ToList();
-                if (runningTasks.Count == 0)
-                {
-                    var pendingTasks = _tasks.Values.Where(t => string.Equals(t.Status, "Pending", StringComparison.OrdinalIgnoreCase)).ToList();
-                    if (pendingTasks.Count > 0)
-                    {
-                        var taskStatus = pendingTasks.First();
+        #endregion
 
-                        var taskLogger = _loggerFactory.CreateTaskLogger(taskStatus.TaskId);
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                await RunTask(taskLogger, taskStatus);
-                            }
-                            catch (Exception ex)
-                            {
-                                await LogMessage(taskLogger, $"Error executing task {taskStatus.TaskId}: {ex.Message}", true);
-                            }
-                            finally
-                            {
-                                taskLogger?.Dispose();
-                                taskLogger = null;
-                            }
-                        });
+        #region SignalR
+
+        public async Task<int> GetActiveConnectionsCount(string signalRGroupName)
+        {
+            var connections = await _connectionState.GetConnectionsInGroup(signalRGroupName);
+            return connections.Count();
+        }
+
+        public Task SendStatusUpdate(string signalRGroupName, string message) =>
+            SendToGroup(signalRGroupName, message);
+
+        public Task SendStatusUpdate(string signalRGroupName, string message, object data) =>
+            SendToGroup(signalRGroupName, message, data);
+
+        private async Task SendToGroup(string signalRGroupName, params object[] args)
+        {
+            var connections = await _connectionState.GetConnectionsInGroup(signalRGroupName);
+            if (connections.Any())
+            {
+                await _hubContext.Clients.Group(signalRGroupName).SendCoreAsync("ReceiveStatusUpdate", args);
+            }
+        }
+
+        private Task SendTaskStatusUpdate(TaskStatus taskStatus)
+        {
+            var statusJson = JsonConvert.SerializeObject(new
+            {
+                // "busy" is global: a new task queues behind any running task, whoever owns it
+                status = _tasks.Values.Any(IsRunning) ? "busy" : "idle",
+                // the list only contains the owner's tasks, so other users' tasks are not leaked
+                runningTasks = RunningTasks(taskStatus.UserName).ToList(),
+                taskStatusUpdate = taskStatus,
+            }, Formatting.Indented);
+
+            return SendStatusUpdate(taskStatus.SignalRGroupName, statusJson);
+        }
+
+        #endregion
+
+        #region Queue
+
+        private async Task ProcessQueueAsync(CancellationToken cancellationToken)
+        {
+            using var timer = new PeriodicTimer(PollInterval);
+
+            try
+            {
+                do
+                {
+                    try
+                    {
+                        StartNextPendingTask();
+                    }
+                    catch (Exception ex)
+                    {
+                        Serilog.Log.Error(ex, "Failed to start the next pending task");
                     }
                 }
-
-                // Check for tasks every 5 minutes
-                await Task.Delay(1000 * 60 * 5); 
+                while (await timer.WaitForNextTickAsync(cancellationToken));
             }
+            catch (OperationCanceledException)
+            {
+                // Shutting down
+            }
+        }
+
+        private void StartNextPendingTask()
+        {
+            // One task at a time
+            if (_tasks.Values.Any(IsRunning))
+            {
+                return;
+            }
+
+            var next = _tasks.Values
+                .Where(t => string.Equals(t.Status, PendingStatus, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(t => t.LastUpdated)
+                .FirstOrDefault();
+
+            if (next is null)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                using var taskLogger = _loggerFactory.CreateTaskLogger(next.UserName, next.TaskId);
+                try
+                {
+                    await RunTask(taskLogger, next);
+                }
+                catch (Exception ex)
+                {
+                    await LogMessage(next.UserName, taskLogger, $"Error executing task {next.TaskId}: {ex.Message}", true);
+                }
+            });
         }
 
         public async Task RunTask(Logger taskLogger, TaskStatus taskStatus)
         {
-            var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-            var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-            var tasksDir = _configuration[$"{fileStorage}:TasksDir"]!;
-            var dataZipPath = Path.Combine(tasksDir, $"{taskStatus.TaskId}.zip");
-
-            var modelsDir = _configuration[$"{fileStorage}:ModelsDir"]!;
-            Directory.CreateDirectory(modelsDir);
-
-            // Extract zip
-            var dataPath = Path.Combine(Path.GetTempPath(), taskStatus.TaskId);
-            var extractDir = Path.Combine(dataPath, "images");
-            Directory.CreateDirectory(extractDir);
-            System.IO.Compression.ZipFile.ExtractToDirectory(dataZipPath, extractDir, overwriteFiles: true);            
+            var taskId = taskStatus.TaskId;
+            var dataPath = Path.Combine(Path.GetTempPath(), taskId);
+            var modelsDir = UserModelsDir(taskStatus);
 
             try
             {
-                await UpdateTask(taskStatus.TaskId, "Running");
+                await UpdateTask(taskId, "Running");
 
-                if (!string.IsNullOrEmpty(dataPath))
+                Directory.CreateDirectory(modelsDir);
+
+                var imagesDir = Path.Combine(dataPath, "images");
+                Directory.CreateDirectory(imagesDir);
+                ZipFile.ExtractToDirectory(Path.Combine(TasksDir, $"{taskId}.zip"), imagesDir, overwriteFiles: true);
+
+                _Workflow? workflow = taskStatus.Workflow switch
                 {
-                    if (string.IsNullOrEmpty(taskStatus.Workflow) /*backward compatibility*/ ||
-                        taskStatus.Workflow == "openMVG-openMVS")
-                    {
-                        var openMVG_openMVS_Workflow = new openMVG_openMVS(
-                            _configuration, 
-                            taskLogger, 
-                            _signalRLogger, 
-                            "***SignalR-Log-Hub***", 
-                            taskStatus.TaskId, 
-                            new Dictionary<string, string> { { "quality", "High" }, { "describerMethod", "AKAZE_FLOAT" } });
-                        if (await openMVG_openMVS_Workflow.Execute(taskStatus.Model, dataPath))
-                        {
-                            await CompleteTask(taskStatus.TaskId, "", openMVG_openMVS_Workflow.ViewUrl, openMVG_openMVS_Workflow.DownloadUrl);
-                            return;
-                        }
-                    }
-                    else if (taskStatus.Workflow == "NeRFStudio")
-                    {
-                        var NeRFStudioWorkflow = new NeRFStudio(_configuration, taskLogger, _signalRLogger, "***SignalR-Log-Hub***", taskStatus.TaskId, null);
-                        if (await NeRFStudioWorkflow.Execute(taskStatus.Model, dataPath))
-                        {
-                            await CompleteTask(taskStatus.TaskId, "", NeRFStudioWorkflow.ViewUrl, NeRFStudioWorkflow.DownloadUrl);
-                            return;
-                        }
-                    }
-                    else
-                    {
-                        await LogMessage(taskLogger, "Invalid workflow specified.", true);
-                        await CompleteTask(taskStatus.TaskId, "Invalid workflow specified.", "", "");
-                        return;
-                    }
+                    // Empty workflow: backward compatibility
+                    null or "" or "openMVG-openMVS" => new openMVG_openMVS(
+                        _configuration, taskLogger, _signalRLogger, taskStatus.UserName, taskId,
+                        new Dictionary<string, string> { { "quality", "High" }, { "describerMethod", "AKAZE_FLOAT" } }, modelsDir),
+                    "NeRFStudio" => new NeRFStudio(_configuration, taskLogger, _signalRLogger, taskStatus.UserName, taskId,
+                    null,
+                    modelsDir),
+                    _ => null
+                };
+
+                if (workflow is null)
+                {
+                    await Fail(taskStatus.UserName, taskLogger, taskId, "Invalid workflow specified.");
+                    return;
                 }
 
-                _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskStatus.TaskId, taskStatus.Model, modelsDir);
-                await LogMessage(taskLogger, "Internal error.", true);
-                await CompleteTask(taskStatus.TaskId, "Internal error.", "", "");
+                var succeeded = workflow switch
+                {
+                    openMVG_openMVS w => await w.Execute(taskStatus.Model, dataPath),
+                    NeRFStudio w => await w.Execute(taskStatus.Model, dataPath),
+                    _ => false
+                };
+
+                if (succeeded)
+                {
+                    await CompleteTask(taskId, "", workflow.ViewUrl, workflow.DownloadUrl);
+                    return;
+                }
+
+                SaveFailedModelXml(taskStatus, modelsDir);
+                await Fail(taskStatus.UserName, taskLogger, taskId, "Internal error.");
             }
             catch (Exception ex)
             {
-                _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskStatus.TaskId, taskStatus.Model, modelsDir);
-                await LogMessage(taskLogger, ex.Message, true);
-                await CompleteTask(taskStatus.TaskId, ex.Message, "", "");
-                return;
+                SaveFailedModelXml(taskStatus, modelsDir);
+                await Fail(taskStatus.UserName, taskLogger, taskId, ex.Message);
             }
             finally
             {
-                try
-                {
-                    if (!string.IsNullOrEmpty(dataPath) && Directory.Exists(dataPath))
-                    {
-                        Directory.Delete(dataPath, true);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    await LogMessage(taskLogger, ex.Message, true);
-                }
+                await CleanUp(taskStatus.UserName, taskLogger, dataPath);
             }
         }
 
-        public async Task LogMessage(Logger? taskLogger, string message, bool error = false)
+        private static void SaveFailedModelXml(TaskStatus taskStatus, string modelsDir)
         {
-            if (taskLogger != null)
+            var workflowName = string.IsNullOrEmpty(taskStatus.Workflow) ? openMVG_openMVS.NAME : taskStatus.Workflow;
+            _Workflow.SaveModelXml(workflowName, taskStatus.TaskId, taskStatus.Model, modelsDir);
+        }
+
+        private async Task Fail(string userName, Logger taskLogger, string taskId, string message)
+        {
+            await LogMessage(userName, taskLogger, message, true);
+            await CompleteTask(taskId, message, "", "");
+        }
+
+        private async Task CleanUp(string userName, Logger taskLogger, string dataPath)
+        {
+            try
             {
-                if (error)
-                    taskLogger.Error(message);
-                else
-                    taskLogger.Information(message);
+                if (Directory.Exists(dataPath))
+                {
+                    Directory.Delete(dataPath, true);
+                }
             }
+            catch (Exception ex)
+            {
+                await LogMessage(userName, taskLogger, ex.Message, true);
+            }
+        }
+
+        #endregion
+
+        #region Logging
+
+        public async Task LogMessage(string userName, Logger? taskLogger, string message, bool error = false)
+        {
+            if (error)
+                taskLogger?.Error(message);
+            else
+                taskLogger?.Information(message);
 
             if (_signalRLogger != null)
             {
-                await _signalRLogger.SendLogMessage("***SignalR-Log-Hub***", $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
+                await _signalRLogger.SendLogMessage(userName, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
             }
+        }
+
+        #endregion
+
+        private string UserModelsDir(TaskStatus task)
+        {
+            var userName = task.UserName;
+            if (string.IsNullOrEmpty(userName) || userName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || userName is "." or "..")
+            {
+                throw new InvalidOperationException($"Invalid user name '{userName}'.");
+            }
+
+            return Path.Combine(RootModelsDir, userName);
         }
     }
 }

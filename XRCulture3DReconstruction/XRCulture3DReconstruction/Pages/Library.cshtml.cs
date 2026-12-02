@@ -1,9 +1,8 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
-using Microsoft.Extensions.FileProviders;
-using System.Collections.Generic;
-using System.IO;
+using Microsoft.AspNetCore.WebUtilities;
+using System.Globalization;
 using System.Xml;
 using XRCulture3DReconstruction.Models;
 using XRCulture3DReconstruction.Services;
@@ -13,39 +12,49 @@ namespace XRCulture3DReconstruction.Pages
     [Authorize]
     public class LibraryModel : PageModel
     {
+        public record ModelGroup(string UserName, IReadOnlyList<ModelInformation> Models);
+
         private readonly ILogger<LibraryModel> _logger;
         private readonly IConfiguration _configuration;
         private readonly IOperationSingleton _singletonOperation;
+        private readonly ModelAccess _modelAccess;
 
-        public LibraryModel(ILogger<LibraryModel> logger, IConfiguration configuration, IOperationSingleton singletonOperation)
+        public LibraryModel(
+            ILogger<LibraryModel> logger,
+            IConfiguration configuration,
+            IOperationSingleton singletonOperation,
+            ModelAccess modelAccess)
         {
             _logger = logger;
             _configuration = configuration;
             _singletonOperation = singletonOperation;
+            _modelAccess = modelAccess;
         }
+
+        public bool IsAdmin => _modelAccess.IsAdmin(User);
+
+        public IReadOnlyList<ModelGroup> ModelGroups { get; private set; } = [];
 
         public void OnGet()
         {
+            ModelGroups = GetModelGroups();
         }
 
         public IActionResult OnPostSaveModelView([FromBody] ModelViewRequest request)
         {
-            if (request?.Model == null)
+            if (string.IsNullOrEmpty(request?.Model))
             {
                 return BadRequest(new { success = false, message = "Model is required." });
             }
 
-            var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-            var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
-
-            var modelsDir = _configuration[$"{fileStorage}:ModelsDir"]!;
-            var id = Path.GetFileNameWithoutExtension(request.Model);
-            var xmlPath = Path.Combine(modelsDir, id + ".xml");
-
-            if (!System.IO.File.Exists(xmlPath))
+            // Resolve checks that the file is inside the caller's folder (admin: any folder)
+            var xmlPath = _modelAccess.Resolve(User, Path.ChangeExtension(request.Model, ".xml"));
+            if (xmlPath == null)
             {
-                return NotFound(new { success = false, message = $"Model XML not found: {id}" });
+                return NotFound(new { success = false, message = "Model not found." });
             }
+
+            var id = Path.GetFileNameWithoutExtension(xmlPath);
 
             var xmlDoc = new XmlDocument();
             xmlDoc.Load(xmlPath);
@@ -53,28 +62,36 @@ namespace XRCulture3DReconstruction.Pages
             var viewNode = xmlDoc.SelectSingleNode("//view");
             if (viewNode == null)
             {
-                var modelNode = xmlDoc.SelectSingleNode("//model") ?? (XmlNode)xmlDoc.DocumentElement!;
+                var modelNode = xmlDoc.SelectSingleNode("//model") ?? xmlDoc.DocumentElement!;
                 viewNode = xmlDoc.CreateElement("view");
                 modelNode.AppendChild(viewNode);
             }
 
-            UpdateViewAttribute(xmlDoc, viewNode, "showSettingsPanel", request.ShowSettingsPanel?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "showFaces", request.ShowFaces?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "showWireframes", request.ShowWireframes?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "showLines", request.ShowLines?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "showPoints", request.ShowPoints?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "showModelCS", request.ShowModelCS?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "showWorldCS", request.ShowWorldCS?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "showNavigator", request.ShowNavigator?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "backgroundColor", request.BackgroundColor?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "selectionColor", request.SelectionColor?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "rotation", request.Rotation?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "eyeVector", request.EyeVector?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "targetVector", request.TargetVector?.ToString());
-            UpdateViewAttribute(xmlDoc, viewNode, "upVector", request.UpVector?.ToString());
+            var values = new (string Name, string? Value)[]
+            {
+                ("showSettingsPanel", request.ShowSettingsPanel?.ToString()),
+                ("showFaces", request.ShowFaces?.ToString()),
+                ("showWireframes", request.ShowWireframes?.ToString()),
+                ("showLines", request.ShowLines?.ToString()),
+                ("showPoints", request.ShowPoints?.ToString()),
+                ("showModelCS", request.ShowModelCS?.ToString()),
+                ("showWorldCS", request.ShowWorldCS?.ToString()),
+                ("showNavigator", request.ShowNavigator?.ToString()),
+                ("backgroundColor", request.BackgroundColor),
+                ("selectionColor", request.SelectionColor),
+                ("rotation", request.Rotation),
+                ("eyeVector", request.EyeVector),
+                ("targetVector", request.TargetVector),
+                ("upVector", request.UpVector),
+            };
+
+            foreach (var (name, value) in values)
+            {
+                UpdateViewAttribute(xmlDoc, viewNode, name, value);
+            }
 
             xmlDoc.Save(xmlPath);
-            _logger.LogInformation($"Model view saved for {id}");
+            _logger.LogInformation("Model view saved for {Id} by {User}", id, User.Identity?.Name);
 
             return new JsonResult(new
             {
@@ -108,105 +125,131 @@ namespace XRCulture3DReconstruction.Pages
             attr.Value = value;
         }
 
-        public List<ModelInformation> GetModelInfos()
+        /// <summary>Models the user may see, grouped by owner. Newest first inside each group.</summary>
+        public List<ModelGroup> GetModelGroups()
         {
-            var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
-            var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
+            var groups = new List<ModelGroup>();
 
-            var provider = new PhysicalFileProvider(_configuration[$"{fileStorage}:ModelsDir"]!);
-
-            var xmls = provider.GetDirectoryContents("/").Where((fileInfo) =>
+            foreach (var (owner, dir) in _modelAccess.OwnerFolders(User))
             {
-                if (fileInfo.IsDirectory)
+                var models = ReadModels(owner, dir)
+                    .OrderByDescending(m => ParseTimeStamp(m.TimeStamp))
+                    .ToList();
+
+                if (models.Count > 0)
                 {
-                    return false;
-                }
-
-                if (!fileInfo.Name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-
-                return true;
-            });
-
-            var binzs = provider.GetDirectoryContents("/").Where((fileInfo) =>
-            {
-                if (fileInfo.IsDirectory)
-                {
-                    return false;
-                }
-
-                if (!fileInfo.Name.EndsWith(".binz", StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-
-                return true;
-            }).Select((f) => Path.GetFileNameWithoutExtension(f.Name)).ToList();
-
-            var logs = provider.GetDirectoryContents("/").Where((fileInfo) =>
-            {
-                if (fileInfo.IsDirectory)
-                {
-                    return false;
-                }
-
-                if (!fileInfo.Name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-
-                return true;
-            }).Select((f) => Path.GetFileNameWithoutExtension(f.Name)).ToList();
-
-            List<ModelInformation> xmlModelInfos = new();
-            foreach (var fileInfo in xmls)
-            {
-                if (fileInfo?.PhysicalPath != null)
-                {
-                    _logger.LogInformation($"Found model: {fileInfo.Name} at {fileInfo.PhysicalPath}");
-
-                    XmlDocument xmlDoc = new XmlDocument();
-                    xmlDoc.Load(fileInfo.PhysicalPath);
-
-                    var id = Path.GetFileNameWithoutExtension(fileInfo.Name);
-                    if (string.IsNullOrEmpty(id))
-                    {
-                        continue;
-                    }
-
-                    xmlModelInfos.Add(new ModelInformation
-                    {
-                        Id = id,
-                        Input = xmlDoc.SelectSingleNode("//model/input")?.InnerText,
-                        WorkflowName = xmlDoc.SelectSingleNode("//workflow/name")?.InnerText ?? "Unknown",
-                        TimeStamp = xmlDoc.SelectSingleNode("//model/timeStamp")?.InnerText ?? "Unknown",
-                        ViewUrl = binzs.IndexOf(id) != -1 ? $"/Viewer?model={id}.binz" : null,
-                        DownloadUrl = binzs.IndexOf(id) != -1 ? $"/Storage?handler=Model&id={id}.binz" : null,
-                        LogUrl = logs.IndexOf(id) != -1 ? $"/Storage?handler=Log&id={id}.txt" : null,
-                        Parameters = ParseParameters(xmlDoc),
-                        View = ParseView(xmlDoc)
-                    });
+                    groups.Add(new ModelGroup(owner, models));
                 }
             }
 
-            return xmlModelInfos = xmlModelInfos
-                .OrderByDescending(m =>
-                {
-                    if (string.IsNullOrEmpty(m.TimeStamp) || m.TimeStamp == "Unknown")
-                        return DateTime.MinValue;
-                    return DateTime.TryParse(m.TimeStamp, out var date) ? date : DateTime.MinValue;
-                })
+            // Alphabetical by user, legacy (unassigned) models last
+            return groups
+                .OrderBy(g => g.UserName.Length == 0)
+                .ThenBy(g => g.UserName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
 
-        private Dictionary<string, string> ParseParameters(XmlDocument xmlDoc)
+        private IEnumerable<ModelInformation> ReadModels(string owner, string dir)
+        {
+            if (!Directory.Exists(dir))
+            {
+                yield break;
+            }
+
+            var binzs = IdsWithExtension(dir, ".binz");
+            var logs = IdsWithExtension(dir, ".txt");
+
+            // Only the admin sees folders other than their own, so only they need the "owner/" prefix
+            var prefix = IsAdmin && owner.Length > 0 ? $"{Uri.EscapeDataString(owner)}/" : string.Empty;
+
+            foreach (var xmlPath in Directory.EnumerateFiles(dir, "*.xml", SearchOption.TopDirectoryOnly))
+            {
+                var id = Path.GetFileNameWithoutExtension(xmlPath);
+                if (string.IsNullOrEmpty(id))
+                {
+                    continue;
+                }
+
+                _logger.LogInformation("Found model: {Id} at {Path}", id, xmlPath);
+
+                var xmlDoc = new XmlDocument();
+                try
+                {
+                    xmlDoc.Load(xmlPath);
+                }
+                catch (XmlException ex)
+                {
+                    _logger.LogWarning(ex, "Skipping invalid model XML {Path}", xmlPath);
+                    continue;
+                }
+
+                var relativeId = prefix + id;
+                var hasModel = binzs.Contains(id);
+
+                var info = new ModelInformation
+                {
+                    Id = id,
+                    UserName = owner,
+                    RelativeId = relativeId,
+                    Input = xmlDoc.SelectSingleNode("//model/input")?.InnerText,
+                    WorkflowName = xmlDoc.SelectSingleNode("//workflow/name")?.InnerText ?? "Unknown",
+                    TimeStamp = xmlDoc.SelectSingleNode("//model/timeStamp")?.InnerText ?? "Unknown",
+                    DownloadUrl = hasModel ? $"/Storage?handler=Model&id={Uri.EscapeDataString(relativeId + ".binz")}" : null,
+                    LogUrl = logs.Contains(id) ? $"/Storage?handler=Log&id={Uri.EscapeDataString(relativeId + ".txt")}" : null,
+                    Parameters = ParseParameters(xmlDoc),
+                    View = ParseView(xmlDoc)
+                };
+                info.ViewUrl = hasModel ? BuildViewUrl(info) : null;
+
+                yield return info;
+            }
+        }
+
+        private static HashSet<string> IdsWithExtension(string dir, string extension) =>
+            Directory.EnumerateFiles(dir, "*" + extension, SearchOption.TopDirectoryOnly)
+                .Select(f => Path.GetFileNameWithoutExtension(f))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        private static DateTime ParseTimeStamp(string? timeStamp) =>
+            DateTime.TryParse(timeStamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+                ? date
+                : DateTime.MinValue;
+
+        private static string BuildViewUrl(ModelInformation model)
+        {
+            var view = model.View;
+            var query = new Dictionary<string, string?>
+            {
+                ["model"] = model.RelativeId + ".binz",
+                ["showSettingsPanel"] = ToQuery(view.ShowSettingsPanel),
+                ["showFaces"] = ToQuery(view.ShowFaces),
+                ["showWireframes"] = ToQuery(view.ShowWireframes),
+                ["showLines"] = ToQuery(view.ShowLines),
+                ["showPoints"] = ToQuery(view.ShowPoints),
+                ["showModelCS"] = ToQuery(view.ShowModelCS),
+                ["showWorldCS"] = ToQuery(view.ShowWorldCS),
+                ["showNavigator"] = ToQuery(view.ShowNavigator),
+                ["backgroundColor"] = view.BackgroundColor,
+                ["selectionColor"] = view.SelectionColor,
+                ["rotation"] = view.Rotation,
+                ["eyeVector"] = view.EyeVector,
+                ["targetVector"] = view.TargetVector,
+                ["upVector"] = view.UpVector,
+            };
+
+            // Skip unset values
+            var set = query.Where(kv => !string.IsNullOrEmpty(kv.Value));
+            return QueryHelpers.AddQueryString("/Viewer", set);
+
+            static string? ToQuery(bool? value) => value is null ? null : value.Value ? "true" : "false";
+        }
+
+        private static Dictionary<string, string> ParseParameters(XmlDocument xmlDoc)
         {
             var parameters = new Dictionary<string, string>();
             var parametersNode = xmlDoc.SelectSingleNode("//workflow/parameters");
-            
-            if ((parametersNode != null) && parametersNode.HasChildNodes)
+
+            if (parametersNode is { HasChildNodes: true })
             {
                 foreach (XmlNode childNode in parametersNode.ChildNodes)
                 {
@@ -216,102 +259,49 @@ namespace XRCulture3DReconstruction.Pages
                     }
                 }
             }
-            
+
             return parameters;
         }
 
         /*
-        <?xml version="1.0" encoding="UTF-8"?>
         <model>
-	        <input>https://github.com/svilenvarbanov2019/xrculture_testdata/tree/main/rabbit</input>
-	        <workflow>
-		        <name><![CDATA[openMVG-openMVS]]></name>
-		        <parameters>
-			        <quality>High</quality>
-		        </parameters>
-	        </workflow>
-	        <timeStamp>2026-05-19 09:11:00</timeStamp>
-	
-	        <view>
-		        <showSettingsPanel value="true" />
-		        <showFaces value="true" />
-		        <showWireframes value="true" />
-		        <showLines value="true" />
-		        <showPoints value="true" />
-		        <showModelCS value="true" />
-		        <showWorldCS value="true" />
-		        <showNavigator value="true" />
-                <backgroundColor value="E6E6E6" />
-	            <selectionColor value="FF0000FF" />
-                <rotation value="270.00,45.00,30.00" />
-                <eyeVector value="0.9900000095367432,1.4199999570846558,-4" />
-                <targetVector value="0.9900000095367432,1.4199999570846558,0" />
+            <input>...</input>
+            <workflow>...</workflow>
+            <timeStamp>2026-05-19 09:11:00</timeStamp>
+            <view>
+                <showSettingsPanel value="true" />
+                ...
                 <upVector value="0,1,0" />
-	        </view>
+            </view>
         </model>
         */
-        private ModelView ParseView(XmlDocument xmlDoc)
+        private static ModelView ParseView(XmlDocument xmlDoc)
         {
             var view = new ModelView();
 
             var viewNode = xmlDoc.SelectSingleNode("//view");
-            if (viewNode != null)
+            if (viewNode == null)
             {
-                var showSettingsPanel = viewNode.SelectSingleNode("showSettingsPanel")?.Attributes?["value"]?.Value;
-                if (showSettingsPanel != null)
-                {
-                    view.ShowSettingsPanel = showSettingsPanel.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-
-                var showFaces = viewNode.SelectSingleNode("showFaces")?.Attributes?["value"]?.Value;
-                if (showFaces != null)
-                {
-                    view.ShowFaces = showFaces.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-
-                var showWireframes = viewNode.SelectSingleNode("showWireframes")?.Attributes?["value"]?.Value;
-                if (showWireframes != null)
-                {
-                    view.ShowWireframes = showWireframes.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-
-                var showLines = viewNode.SelectSingleNode("showLines")?.Attributes?["value"]?.Value;
-                if (showLines != null)
-                {
-                    view.ShowLines = showLines.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-
-                var showPoints = viewNode.SelectSingleNode("showPoints")?.Attributes?["value"]?.Value;
-                if (showPoints != null)
-                {
-                    view.ShowPoints = showPoints.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-
-                var showModelCS = viewNode.SelectSingleNode("showModelCS")?.Attributes?["value"]?.Value;
-                if (showModelCS != null)
-                {
-                    view.ShowModelCS = showModelCS.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-
-                var showWorldCS = viewNode.SelectSingleNode("showWorldCS")?.Attributes?["value"]?.Value;
-                if (showWorldCS != null)
-                {
-                    view.ShowWorldCS = showWorldCS.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-
-                var showNavigator = viewNode.SelectSingleNode("showNavigator")?.Attributes?["value"]?.Value;
-                if (showNavigator != null)
-                {
-                    view.ShowNavigator = showNavigator.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-
-                view.BackgroundColor = viewNode.SelectSingleNode("backgroundColor")?.Attributes?["value"]?.Value;
-                view.SelectionColor = viewNode.SelectSingleNode("selectionColor")?.Attributes?["value"]?.Value;
-                view.Rotation = viewNode.SelectSingleNode("rotation")?.Attributes?["value"]?.Value;
-                view.EyeVector = viewNode.SelectSingleNode("eyeVector")?.Attributes?["value"]?.Value;
-                view.TargetVector = viewNode.SelectSingleNode("targetVector")?.Attributes?["value"]?.Value;
-                view.UpVector = viewNode.SelectSingleNode("upVector")?.Attributes?["value"]?.Value;
+                return view;
             }
+
+            string? Value(string name) => viewNode.SelectSingleNode(name)?.Attributes?["value"]?.Value;
+            bool? Flag(string name) => Value(name)?.Equals("true", StringComparison.OrdinalIgnoreCase);
+
+            view.ShowSettingsPanel = Flag("showSettingsPanel");
+            view.ShowFaces = Flag("showFaces");
+            view.ShowWireframes = Flag("showWireframes");
+            view.ShowLines = Flag("showLines");
+            view.ShowPoints = Flag("showPoints");
+            view.ShowModelCS = Flag("showModelCS");
+            view.ShowWorldCS = Flag("showWorldCS");
+            view.ShowNavigator = Flag("showNavigator");
+            view.BackgroundColor = Value("backgroundColor");
+            view.SelectionColor = Value("selectionColor");
+            view.Rotation = Value("rotation");
+            view.EyeVector = Value("eyeVector");
+            view.TargetVector = Value("targetVector");
+            view.UpVector = Value("upVector");
 
             return view;
         }

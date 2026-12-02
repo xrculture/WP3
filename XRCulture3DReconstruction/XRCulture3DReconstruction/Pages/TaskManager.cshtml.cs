@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
@@ -11,6 +12,7 @@ using XRCulture3DReconstruction.Workflows;
 
 namespace XRCulture3DReconstruction.Pages
 {
+    [Authorize]
     [IgnoreAntiforgeryToken]
     public class TaskManagerModel : PageModel
     {
@@ -58,6 +60,12 @@ namespace XRCulture3DReconstruction.Pages
 
         public async Task<IActionResult> OnPostCreate3DModelAsync()
         {
+            // Cross-site forms cannot set custom headers
+            if (!Request.Headers.ContainsKey("X-XRCulture-Client"))
+            {
+                return Content(Create3DModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Missing client header."), "application/xml");
+            }
+
             if (!Request.HasFormContentType)
             {
                 return Content(Create3DModelHTTPResponse.BadRequest.Replace("%MESSAGE%", "Content-Type must be multipart/form-data."), "application/xml");
@@ -129,11 +137,14 @@ namespace XRCulture3DReconstruction.Pages
                     await zipStream.CopyToAsync(fileStream);
                 }
             }
-            
+
+            var userName = User.Identity!.Name!;
+
             // Task XML
             var taskStatus = new Services.TaskStatus(
+                userName,
                 taskId,
-                "***SignalR-Status-Hub***",
+                userName,
                 workflow,
                 model,
                 "Pending",
@@ -142,8 +153,7 @@ namespace XRCulture3DReconstruction.Pages
             var serializer = new XmlSerializer(typeof(Services.TaskStatus));
             using var stream = System.IO.File.Create(taskXMLPath);
             serializer.Serialize(stream, taskStatus);
-
-            await _signalRStatus.AddTask(taskId, "***SignalR-Status-Hub***", workflow, model, "Pending");
+            await _signalRStatus.AddTask(userName, taskId, userName, workflow, model, "Pending");
 
             return Content(Create3DModelHTTPResponse.SuccessWithParameters.Replace("%PARAMETERS%", $"<TaskId>{taskId}</TaskId>"), "application/xml");
         }
@@ -152,7 +162,7 @@ namespace XRCulture3DReconstruction.Pages
         {
             if (_signalRLogger != null)
             {
-                await _signalRLogger.SendLogMessage("***SignalR-Log-Hub***", $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
+                await _signalRLogger.SendLogMessage(User.Identity!.Name!, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
             }
         }
     }

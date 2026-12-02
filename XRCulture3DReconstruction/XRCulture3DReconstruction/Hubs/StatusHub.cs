@@ -4,7 +4,7 @@ using XRCulture3DReconstruction.Services;
 
 namespace XRCulture3DReconstruction.Hubs
 {
-    [AllowAnonymous]
+    [Authorize]
     public class StatusHub : Hub
     {
         private readonly IConnectionStateService _connectionState;
@@ -14,16 +14,18 @@ namespace XRCulture3DReconstruction.Hubs
             _connectionState = connectionState;
         }
 
-        public async Task JoinGroup(string groupName)
+        public override async Task OnConnectedAsync()
         {
+            var groupName = Context.User?.Identity?.Name;
+            if (string.IsNullOrEmpty(groupName))
+            {
+                Context.Abort();
+                return;
+            }
+
             await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
             await _connectionState.AddConnectionToGroup(Context.ConnectionId, groupName);
-        }
-
-        public async Task LeaveGroup(string groupName)
-        {
-            await Groups.RemoveFromGroupAsync(Context.ConnectionId, groupName);
-            await _connectionState.RemoveConnectionFromGroup(Context.ConnectionId, groupName);
+            await base.OnConnectedAsync();
         }
 
         public override async Task OnDisconnectedAsync(Exception? exception)

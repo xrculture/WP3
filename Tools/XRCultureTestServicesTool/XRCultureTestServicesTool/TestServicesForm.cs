@@ -4,12 +4,15 @@ using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Xml;
+using System.Net;
+using System.Text.RegularExpressions;
+using static System.Net.WebRequestMethods;
 
 namespace XRCultureTestServicesTool
 {
     public partial class TestServicesForm : Form
     {
-        private SignalRLogClient _signalRClient;
+        private SignalRLogClient? _signalRClient;
         private string _3DReconstructionServerUrl;
 
         public TestServicesForm()
@@ -17,11 +20,10 @@ namespace XRCultureTestServicesTool
             InitializeComponent();
 
             //_3DReconstructionServerUrl = "http://xrculture.rdf.bg:30026/";
-            _3DReconstructionServerUrl = "http://localhost:5260/"; // Debug or Docker
-            _signalRClient = new SignalRLogClient(_3DReconstructionServerUrl, _textBoxLog);
+            _3DReconstructionServerUrl = "http://localhost:5260/"; // Debug or Docker            
         }
 
-        private async void TestServicesForm_Load(object sender, EventArgs e)
+        private void TestServicesForm_Load(object sender, EventArgs e)
         {
             //_textBoxHubURL.Text = "http://xrculturehub.rdf.bg:30026/";
             _textBoxHubURL.Text = "http://localhost:5130/"; // Debug or Docker
@@ -29,7 +31,10 @@ namespace XRCultureTestServicesTool
 
         private async void TestServicesForm_FormClosed(object sender, FormClosedEventArgs e)
         {
-            await _signalRClient.DisconnectAsync();
+            if (_signalRClient != null)
+            {
+                await _signalRClient.DisconnectAsync();
+            }
         }
 
         private void _buttonClose_Click(object sender, EventArgs e)
@@ -37,7 +42,7 @@ namespace XRCultureTestServicesTool
             Close();
         }
 
-        private async void _buttonViewModel_Click(object sender, EventArgs e)
+        private void _buttonViewModel_Click(object sender, EventArgs e)
         {
             // 1. base64 request
             ViewModelRequest();
@@ -78,7 +83,7 @@ namespace XRCultureTestServicesTool
                     _textBoxLog.Text = "";
 
                     var fileInfo = new FileInfo(openFileDialog.FileName);
-                    byte[] fileBytes = File.ReadAllBytes(openFileDialog.FileName);
+                    byte[] fileBytes = System.IO.File.ReadAllBytes(openFileDialog.FileName);
                     string base64Content = Convert.ToBase64String(fileBytes);
 
                     //
@@ -154,12 +159,18 @@ namespace XRCultureTestServicesTool
                             Console.WriteLine(responseString);
 
                             _textBoxLog.Text += NormalizeLineEndings(responseString);
+                            if (string.IsNullOrEmpty(responseString))
+                            {
+                                _textBoxLog.Text += "Response is empty.\r\n";
+                                throw new Exception("Viewer REST Service returned an empty response.");
+                            }
+
 
                             //
                             // JSON Response
                             //
 
-                            dynamic jsonResponse = JsonConvert.DeserializeObject(responseString);
+                            dynamic? jsonResponse = JsonConvert.DeserializeObject(responseString);
 
                             var status = jsonResponse?.Status;
                             if (status != "200")
@@ -318,7 +329,7 @@ namespace XRCultureTestServicesTool
                                 form.Add(new StringContent(viewModelRequest, Encoding.UTF8, "application/xml"), "request", "request.xml");
 
                                 // Add the zip file as a form part
-                                using (var fileStream = File.OpenRead(openFileDialog.FileName))
+                                using (var fileStream = System.IO.File.OpenRead(openFileDialog.FileName))
                                 {
                                     if (fileStream == null || fileStream.Length == 0)
                                         throw new Exception("File stream is null or empty. Please check the file path.");
@@ -551,9 +562,21 @@ namespace XRCultureTestServicesTool
 
         private async void Create3DModelRequest(string workflow)
         {
+            var loginForm = new LoginForm();
+            if (loginForm.ShowDialog() != DialogResult.OK)
+            {
+                _textBoxLog.Text += "Login cancelled.\r\n";
+                return;
+            }
+
+            if (string.IsNullOrEmpty(loginForm.User) || string.IsNullOrEmpty(loginForm.Password))
+            {
+                _textBoxLog.Text += "Login failed: User or Password is empty.\r\n";
+                return;
+            }
+
             string model = string.Empty;
             string inputDir = string.Empty;
-
             using (var folderDialog = new FolderBrowserDialog())
             {
                 folderDialog.Description = "Select input folder containing images for 3D reconstruction";
@@ -582,6 +605,22 @@ namespace XRCultureTestServicesTool
                 model = Path.GetFileName(inputDir);
             }
 
+            var cookies = new CookieContainer();
+            using var handler = new HttpClientHandler
+            {
+                UseCookies = true,
+                CookieContainer = cookies,
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+            };
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(60) };
+            client.DefaultRequestHeaders.Add("X-XRCulture-Client", "TestServicesTool");            
+
+            if (!await LoginAsync(client, _3DReconstructionServerUrl, loginForm.User, loginForm.Password))
+            {
+                _textBoxLog.Text += "Login failed.\r\n";
+                return;
+            }
+
             var url = $"{_3DReconstructionServerUrl}TaskManager?handler=Create3DModel"; // Debug or Docker
 
             string create3DModelRequest =
@@ -594,6 +633,11 @@ namespace XRCultureTestServicesTool
 
             try
             {
+                if (_signalRClient != null)
+                {
+                    await _signalRClient.DisconnectAsync();
+                }
+                _signalRClient = new SignalRLogClient(_3DReconstructionServerUrl, cookies, _textBoxLog);
                 await _signalRClient.InitializeSignalRLogHubConnectionAsync();
                 await _signalRClient.InitializeSignalRStatusHubConnectionAsync();
 
@@ -604,62 +648,53 @@ namespace XRCultureTestServicesTool
                 tempFolder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
                 CreateZipArchive(inputDir, tempFolder, "model.zip");
 
-                using (var handler = new HttpClientHandler())
+                using (var form = new MultipartFormDataContent())
                 {
-                    handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, sslPolicyErrors) => { return true; };
-                    using (var client = new HttpClient(handler))
+                    form.Add(new StringContent(create3DModelRequest, Encoding.UTF8, "application/xml"), "request", "request.xml");
+
+                    using (var fileStream = System.IO.File.OpenRead(Path.Combine(tempFolder, "model.zip")))
                     {
-                        client.Timeout = TimeSpan.FromMinutes(60);
-
-                        using (var form = new MultipartFormDataContent())
+                        if (fileStream == null || fileStream.Length == 0)
                         {
-                            form.Add(new StringContent(create3DModelRequest, Encoding.UTF8, "application/xml"), "request", "request.xml");
-
-                            using (var fileStream = File.OpenRead(Path.Combine(tempFolder, "model.zip")))
-                            {
-                                if (fileStream == null || fileStream.Length == 0)
-                                {
-                                    throw new Exception("File stream is null or empty. Please check the file path.");
-                                }
-
-                                var fileContent = new StreamContent(fileStream);
-                                fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-                                form.Add(fileContent, "file", "model.zip");
-
-                                var response = await RetryPostAsync(client, url, form);
-                                if (response == null)
-                                {
-                                    throw new Exception("POST request failed.");
-                                }
-
-                                string responseString = await response.Content.ReadAsStringAsync();
-                                Console.WriteLine(responseString);
-
-                                _textBoxLog.Text = NormalizeLineEndings(responseString);
-
-                                var xmlDoc = new XmlDocument();
-                                xmlDoc.LoadXml(responseString);
-
-                                var status = xmlDoc.SelectSingleNode("//Status")?.InnerText;
-                                if (status?.Trim() != "200")
-                                {
-                                    throw new Exception($"Server returned error: {status}");
-                                }
-
-                                var taskId = xmlDoc.SelectSingleNode("//Parameters/TaskId")?.InnerText;
-                                if (string.IsNullOrEmpty(taskId))
-                                {
-                                    throw new Exception("Server did not return a 'TaskId'.");
-                                }
-
-                                // GET TaskStatus
-                                var taskStatusUrl = $"{_3DReconstructionServerUrl}TaskManager?handler=TaskStatus&taskId={taskId}";
-                                response = await client.GetAsync(taskStatusUrl.ToString());
-                                responseString = await response.Content.ReadAsStringAsync();
-                                Console.WriteLine(responseString);
-
-                            }
+                            throw new Exception("File stream is null or empty. Please check the file path.");
                         }
+
+                        var fileContent = new StreamContent(fileStream);
+                        fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+                        form.Add(fileContent, "file", "model.zip");
+
+                        var response = await RetryPostAsync(client, url, form);
+                        if (response == null)
+                        {
+                            throw new Exception("POST request failed.");
+                        }
+
+                        string responseString = await response.Content.ReadAsStringAsync();
+                        Console.WriteLine(responseString);
+
+                        _textBoxLog.Text = NormalizeLineEndings(responseString);
+
+                        var xmlDoc = new XmlDocument();
+                        xmlDoc.LoadXml(responseString);
+
+                        var status = xmlDoc.SelectSingleNode("//Status")?.InnerText;
+                        if (status?.Trim() != "200")
+                        {
+                            throw new Exception($"Server returned error: {status}");
+                        }
+
+                        var taskId = xmlDoc.SelectSingleNode("//Parameters/TaskId")?.InnerText;
+                        if (string.IsNullOrEmpty(taskId))
+                        {
+                            throw new Exception("Server did not return a 'TaskId'.");
+                        }
+
+                        // GET TaskStatus
+                        var taskStatusUrl = $"{_3DReconstructionServerUrl}TaskManager?handler=TaskStatus&taskId={taskId}";
+                        response = await client.GetAsync(taskStatusUrl.ToString());
+                        responseString = await response.Content.ReadAsStringAsync();
+                        Console.WriteLine(responseString);
+
                     }
                 }
             }
@@ -792,8 +827,8 @@ namespace XRCultureTestServicesTool
                     _textBoxLog.Text = "";
 
                     var fileInfo = new FileInfo(openFileDialog.FileName);
-                    byte[] fileBytes = File.ReadAllBytes(openFileDialog.FileName);
-                    string base64Content = Convert.ToBase64String(fileBytes);
+                    byte[] fileBytes = System.IO.File.ReadAllBytes(openFileDialog.FileName);
+                    string? base64Content = Convert.ToBase64String(fileBytes);
 
                     //
                     // JSON request for Viewer REST Service
@@ -951,7 +986,7 @@ namespace XRCultureTestServicesTool
                             {
                                 var filePath = saveFileDialog.FileName;
                                 fileBytes = Convert.FromBase64String(base64Content);
-                                File.WriteAllBytes(filePath, fileBytes);
+                                System.IO.File.WriteAllBytes(filePath, fileBytes);
                             }
                         }
                     }
@@ -1129,7 +1164,7 @@ namespace XRCultureTestServicesTool
                         form.Add(new StringContent(applyFilterRequest, Encoding.UTF8, "application/xml"), "request", "request.xml");
 
                         // Add the zip file as a form part
-                        using (var fileStream = File.OpenRead(Path.Combine(tempDir, "model.zip")))
+                        using (var fileStream = System.IO.File.OpenRead(Path.Combine(tempDir, "model.zip")))
                         {
                             if (fileStream == null || fileStream.Length == 0)
                             {
@@ -1190,7 +1225,7 @@ namespace XRCultureTestServicesTool
 
                                 // Save
                                 var fileBytes = await fileResponse.Content.ReadAsByteArrayAsync();
-                                await File.WriteAllBytesAsync(Path.Combine(outputDir, file), fileBytes);
+                                await System.IO.File.WriteAllBytesAsync(Path.Combine(outputDir, file), fileBytes);
                             }
 
                             url = meshLabUrl + $"Filters?handler=Result&resultId={Uri.EscapeDataString(resultId)}";
@@ -1267,7 +1302,7 @@ namespace XRCultureTestServicesTool
                     _textBoxLog.Text = "";
 
                     var fileInfo = new FileInfo(openFileDialog.FileName);
-                    byte[] fileBytes = File.ReadAllBytes(openFileDialog.FileName);
+                    byte[] fileBytes = System.IO.File.ReadAllBytes(openFileDialog.FileName);
                     string base64Content = Convert.ToBase64String(fileBytes);
 
                     //
@@ -1346,7 +1381,7 @@ namespace XRCultureTestServicesTool
                             // JSON Response
                             //
 
-                            dynamic jsonResponse = JsonConvert.DeserializeObject(responseString);
+                            dynamic? jsonResponse = JsonConvert.DeserializeObject(responseString);
 
                             var status = jsonResponse?.Status;
                             if (status != "200")
@@ -1418,6 +1453,34 @@ namespace XRCultureTestServicesTool
                 .Replace("\n", "\r\n");
         }
 
-        private string? SessionToken { get; set; }
+        private static async Task<bool> LoginAsync(HttpClient client, string baseUrl, string userName, string password)
+        {
+            var loginUrl = new Uri(new Uri(baseUrl), "Account/Login");
+
+            // GET the form to obtain the anti-forgery token (and its cookie)
+            var html = await client.GetStringAsync(loginUrl);
+            var match = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");
+            if (!match.Success)
+            {
+                return false;
+            }
+
+            var form = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["LoginInput.Username"] = userName,
+                ["LoginInput.Password"] = password,
+                ["LoginInput.RememberMe"] = "false",
+                ["__RequestVerificationToken"] = match.Groups[1].Value
+            });
+
+            var response = await client.PostAsync(loginUrl, form);
+
+            // Success redirects (handled automatically) to "/" and the auth cookie is stored in the container.
+            // A failed login re-renders the login page.
+            return response.IsSuccessStatusCode
+                && !response.RequestMessage!.RequestUri!.AbsolutePath.Contains("/Account/Login", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private string? SessionToken { get; set; }        
     }
 }

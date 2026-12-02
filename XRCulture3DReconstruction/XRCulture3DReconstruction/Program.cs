@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Serilog;
 using XRCulture3DReconstruction.Hubs;
+using XRCulture3DReconstruction.Pages.Account;
 using XRCulture3DReconstruction.Services;
 
 namespace XRCulture3DReconstruction
@@ -17,12 +18,12 @@ namespace XRCulture3DReconstruction
             var isLinuxPlatform = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
             var fileStorage = isLinuxPlatform ? "FileStorageLinux" : "FileStorage";
 
-            var modelsDir = builder.Configuration[$"{fileStorage}:ModelsDir"];
-            if (string.IsNullOrEmpty(modelsDir))
+            var rootModelsDir = builder.Configuration[$"{fileStorage}:ModelsDir"];
+            if (string.IsNullOrEmpty(rootModelsDir))
             {
                 throw new InvalidOperationException("Models path is not configured.");
             }
-            Directory.CreateDirectory(modelsDir);
+            Directory.CreateDirectory(rootModelsDir);
 
             var tasksDir = builder.Configuration[$"{fileStorage}:TasksDir"];
             if (string.IsNullOrEmpty(tasksDir))
@@ -46,10 +47,10 @@ namespace XRCulture3DReconstruction
 
             builder.Services.AddAuthentication(options =>
             {
-                options.DefaultScheme = "XRCulture3DReconstructionCookieAuth";
-                options.DefaultChallengeScheme = "XRCulture3DReconstructionCookieAuth";
+                options.DefaultScheme = LoginModel.AuthenticationScheme;
+                options.DefaultChallengeScheme = LoginModel.AuthenticationScheme;
             })
-            .AddCookie("XRCulture3DReconstructionCookieAuth", options =>
+            .AddCookie(LoginModel.AuthenticationScheme, options =>
             {
                 options.LoginPath = "/Account/Login";
                 options.LogoutPath = "/Account/Logout";
@@ -58,7 +59,7 @@ namespace XRCulture3DReconstruction
                 options.ExpireTimeSpan = TimeSpan.FromDays(14);
                 options.Cookie.SameSite = SameSiteMode.Lax;
                 options.Cookie.SecurePolicy = CookieSecurePolicy.None;
-            }).AddNegotiate();
+            });
             builder.Services.AddHttpContextAccessor();
 
             builder.Services.AddAuthorization(options =>
@@ -73,6 +74,9 @@ namespace XRCulture3DReconstruction
             builder.Services.AddSingleton<IOperationSingleton, Operation>();
             builder.Services.AddSingleton<IOperationSingletonInstance>(new Operation(Guid.Empty));
             builder.Services.AddTransient<OperationService, OperationService>();
+            builder.Services.AddSingleton<AccountStore>();
+            builder.Services.AddSingleton<AccountStore>();
+            builder.Services.AddSingleton<ModelAccess>();
 
             // SignalR Services
             builder.Services.AddSignalR(options =>
@@ -112,13 +116,6 @@ namespace XRCulture3DReconstruction
                     options.Conventions.AllowAnonymousToPage("/Index");
                     options.Conventions.AllowAnonymousToPage("/Library");
                 }
-
-                //#todo Remove when Authentication is fully implemented
-                options.Conventions.AllowAnonymousToPage("/logHub");
-                options.Conventions.AllowAnonymousToPage("/statusHub");
-                options.Conventions.AllowAnonymousToPage("/Viewer");
-                options.Conventions.AllowAnonymousToPage("/Storage");
-                options.Conventions.AllowAnonymousToPage("/TaskManager");
 
                 options.Conventions.AllowAnonymousToPage("/Account/Login");
                 options.Conventions.AllowAnonymousToPage("/Account/Logout");
@@ -165,11 +162,14 @@ namespace XRCulture3DReconstruction
 
             // Don't redirect to HTTPS on Linux (Docker) - requires certificates to be set up, which is not common in development environments.
             // In production, HTTPS should be handled by a reverse proxy like Nginx or Traefik.
+            // See: https://learn.microsoft.com/en-us/aspnet/core/security/enforcing-ssl?view=aspnetcore-8.0&tabs=visual-studio#use-https-redirection-middleware
+            // For Android, HTTPS is not required for local development, but it is recommended for production.
+#if !DEBUG
             if (!isLinuxPlatform)
             {
                 app.UseHttpsRedirection();
             }
-
+#endif
             app.UseStaticFiles();
 
             var extensionProvider = new FileExtensionContentTypeProvider();

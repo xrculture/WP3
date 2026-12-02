@@ -5,8 +5,9 @@ namespace XRCulture3DReconstruction.Workflows
 {
     public class openMVG : _Workflow
     {
-        public openMVG(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService signalRLogger, string groupName, string taskId, Dictionary<string, string>? options)
-            : base(configuration, logger, signalRLogger, groupName, taskId, options)
+        public openMVG(IConfiguration configuration, Serilog.ILogger logger, ISignalRLoggerService 
+            signalRLogger, string signalRGroupName, string taskId, Dictionary<string, string>? options, string? modelsDir)
+            : base(configuration, logger, signalRLogger, signalRGroupName, taskId, options, modelsDir)
         {
         }
 
