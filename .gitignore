@@ -10,14 +10,12 @@
 /MeshLabServer/.vs/MeshLabServer
 /MeshLabServer/MeshLabServer/bin
 /MeshLabServer/MeshLabServer/obj
-/XRCulture3DReconstruction/.vs/XRCulture3DReconstruction
 /MeshLabServer/.vs/ProjectEvaluation
 /XRCulture3DReconstruction/XRCulture3DReconstruction/bin
 /XRCulture3DReconstruction/XRCulture3DReconstruction/obj
 /XRCultureHub/.vs/XRCultureHub
 /XRCultureHub/XRCultureHub/bin
 /XRCultureHub/XRCultureHub/obj
-/XRCulture3DReconstruction/.vs/ProjectEvaluation
 /XRCultureHub/.vs/ProjectEvaluation
 /XRCultureServices/.vs/XRCultureServices
 /XRCultureServices/XRCultureServices/bin
@@ -31,7 +29,7 @@
 /Tools/XRCultureRegisterTool/.vs/ProjectEvaluation
 /XRCultureServices/.vs/ProjectEvaluation
 /Tools/XRCultureTestServicesTool/.vs/ProjectEvaluation
-/Tools/GenerateUserCredentials/.vs/GenerateUserCredentials
 /Tools/GenerateUserCredentials/GenerateUserCredentials/bin
 /Tools/GenerateUserCredentials/GenerateUserCredentials/obj
-/Tools/GenerateUserCredentials/.vs/ProjectEvaluation
+/Tools/GenerateUserCredentials/.vs/
+/XRCulture3DReconstruction/.vs/

@@ -57,7 +57,7 @@ namespace XRCulture3DReconstruction.Storage
                         {
                             await LogMessage($"Downloaded file list ({files.Count} files) in {stopWatch.Elapsed:hh\\:mm\\:ss\\.fff}.");
                             
-                            _extractPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+                            _extractPath = Path.Combine(Path.GetTempPath(), "XRCulture", Guid.NewGuid().ToString());
                             _dataPath = Path.Combine(_extractPath, folder);
                             string destinationFolder = Path.Combine(_dataPath, "images");
                             Directory.CreateDirectory(destinationFolder);

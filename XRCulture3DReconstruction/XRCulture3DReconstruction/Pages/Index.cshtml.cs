@@ -11,8 +11,15 @@ using XRCulture3DReconstruction.Workflows;
 namespace XRCulture3DReconstruction.Pages
 {
     [Authorize]
+    [RequestSizeLimit(2147483648)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 2147483648)]
     public class IndexModel : PageModel
     {
+        private static readonly HashSet<string> AllowedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".jpg", ".jpeg", ".png", ".tif", ".tiff"
+        };
+
         private readonly IConfiguration _configuration;
         private readonly TaskLoggerFactory _loggerFactory;
         private readonly ISignalRLoggerService _signalRLogger;
@@ -78,7 +85,7 @@ namespace XRCulture3DReconstruction.Pages
         public IActionResult OnPostProcessGitHubFolder([FromBody] GitHubFolderRequest request)
         {
             var userName = User.Identity!.Name!;
-            _ = Task.Run(() => processGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, 
+            _ = Task.Run(() => ProcessGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, 
                 request.Options,
                 userName, RootModelsDir));
 
@@ -90,7 +97,110 @@ namespace XRCulture3DReconstruction.Pages
             });
         }
 
-        public async Task processGitHubFolder(string userName, string workflow, string owner, string repo, string branch, string folder, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir)
+        public async Task<IActionResult> OnPostProcessLocalFiles(List<IFormFile> files, string workflow, string? quality)
+        {
+            var userName = User.Identity!.Name!;
+
+            if (files == null || files.Count == 0)
+                return BadRequest(new { success = false, message = "No files selected." });
+
+            if (files.Any(f => !AllowedImageExtensions.Contains(Path.GetExtension(f.FileName))))
+                return BadRequest(new { success = false, message = "Only JPEG, PNG and TIFF files are supported." });
+
+            // Uploaded streams are only valid during the request, so save files first
+            var dataPath = Path.Combine(Path.GetTempPath(), "XRCulture", Guid.NewGuid().ToString());
+            Directory.CreateDirectory(dataPath);
+            var imagesPath = Path.Combine(dataPath, "images");
+            Directory.CreateDirectory(imagesPath);
+            foreach (var file in files)
+            {
+                var target = Path.Combine(imagesPath, Path.GetFileName(file.FileName));
+                using var stream = System.IO.File.Create(target);
+                await file.CopyToAsync(stream);
+            }
+
+            var options = new Dictionary<string, string> { ["quality"] = quality ?? "High" };
+            var rootModelsDir = RootModelsDir;
+            _ = Task.Run(() => ProcessLocalFiles(userName, workflow, dataPath, options, userName, rootModelsDir));
+
+            return new JsonResult(new
+            {
+                success = true,
+                message = "Processing started successfully.",
+                signalRGroupName = userName
+            });
+        }
+
+        public async Task ProcessLocalFiles(string userName, string workflow, string dataPath, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir)
+        {
+            var taskId = Guid.NewGuid().ToString();
+            var model = $"Local files ({Directory.GetFiles(Path.Combine(dataPath, "images")).Length})";
+
+            _taskLogger = _loggerFactory.CreateTaskLogger(userName, taskId);
+
+            Directory.CreateDirectory(rootModelsDir);
+            Directory.CreateDirectory(Path.Combine(rootModelsDir, userName));
+
+            try
+            {
+                await _signalRStatus.AddTask(userName, taskId, signalRGroupName, workflow, model, "Running");
+
+                if (await RunWorkflow(workflow, model, dataPath, taskId, options, signalRGroupName, rootModelsDir, userName))
+                    return;
+
+                _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskId, model, Path.Combine(rootModelsDir, userName));
+                await LogMessage("Internal error.", true);
+                await _signalRStatus.CompleteTask(taskId, "Internal error.", "", "");
+            }
+            catch (Exception ex)
+            {
+                _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskId, model, Path.Combine(rootModelsDir, userName));
+                await LogMessage(ex.Message, true);
+                await _signalRStatus.CompleteTask(taskId, ex.Message, "", "");
+            }
+            finally
+            {
+                _taskLogger.Dispose();
+                _taskLogger = null;
+                try { Directory.Delete(dataPath, true); } catch { }
+            }
+        }
+
+        // Returns true when the task was completed (successfully or with invalid workflow)
+        private async Task<bool> RunWorkflow(string workflow, string model, string dataPath, string taskId, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir, string userName)
+        {
+            if (workflow == "openMVG-openMVS")
+            {
+                var wf = new openMVG_openMVS(
+                    _configuration, _taskLogger!, _signalRLogger, signalRGroupName, taskId, options,
+                    Path.Combine(rootModelsDir, userName));
+                if (await wf.Execute(model, dataPath))
+                {
+                    await _signalRStatus.CompleteTask(taskId, "", wf.ViewUrl, wf.DownloadUrl);
+                    return true;
+                }
+                return false;
+            }
+
+            if (workflow == "NeRFStudio")
+            {
+                var wf = new NeRFStudio(
+                    _configuration, _taskLogger!, _signalRLogger, signalRGroupName, taskId, options,
+                    Path.Combine(rootModelsDir, userName));
+                if (await wf.Execute(model, dataPath))
+                {
+                    await _signalRStatus.CompleteTask(taskId, "", wf.ViewUrl, wf.DownloadUrl);
+                    return true;
+                }
+                return false;
+            }
+
+            await LogMessage("Invalid workflow specified.", true);
+            await _signalRStatus.CompleteTask(taskId, "Invalid workflow specified.", "", "");
+            return true;
+        }
+
+        public async Task ProcessGitHubFolder(string userName, string workflow, string owner, string repo, string branch, string folder, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir)
         {
             var taskId = Guid.NewGuid().ToString();
             var model = $"https://github.com/{owner}/{repo}/tree/{branch}/{folder}";
@@ -109,33 +219,8 @@ namespace XRCulture3DReconstruction.Pages
                     await gitHub.Download(owner, repo, branch, folder);
                     if (!string.IsNullOrEmpty(gitHub.DataPath))
                     {
-                        if (workflow == "openMVG-openMVS")
-                        {
-                            var openMVG_openMVS_Workflow = new openMVG_openMVS(
-                                _configuration, _taskLogger, _signalRLogger, signalRGroupName, taskId, options, 
-                                Path.Combine(rootModelsDir, userName));
-                            if (await openMVG_openMVS_Workflow.Execute(model, gitHub.DataPath))
-                            {
-                                await _signalRStatus.CompleteTask(taskId, "", openMVG_openMVS_Workflow.ViewUrl, openMVG_openMVS_Workflow.DownloadUrl);
-                                return;
-                            }
-                        }
-                        else if (workflow == "NeRFStudio")
-                        {
-                            var NeRFStudioWorkflow = new NeRFStudio(
-                                _configuration, _taskLogger, _signalRLogger, signalRGroupName, taskId, options,
-                                Path.Combine(rootModelsDir, userName));
-                            if (await NeRFStudioWorkflow.Execute(model, gitHub.DataPath))
-                            {
-                                await _signalRStatus.CompleteTask(taskId, "", NeRFStudioWorkflow.ViewUrl, NeRFStudioWorkflow.DownloadUrl);
-                                return;
-                            }
-                        } 
-                        else
-                        {   await LogMessage("Invalid workflow specified.", true);
-                            await _signalRStatus.CompleteTask(taskId, "Invalid workflow specified.", "", "");                
+                        if (await RunWorkflow(workflow, model, gitHub.DataPath, taskId, options, signalRGroupName, rootModelsDir, userName))
                             return;
-                        }
                     }
                 }
 
