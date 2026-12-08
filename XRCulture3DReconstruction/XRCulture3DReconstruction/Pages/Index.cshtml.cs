@@ -20,6 +20,9 @@ namespace XRCulture3DReconstruction.Pages
             ".jpg", ".jpeg", ".png", ".tif", ".tiff"
         };
 
+        private const int MaxTasksPerUser = SignalRStatusService.MaxTasksPerUser;
+        private const int MaxTasks = SignalRStatusService.MaxTasks;
+
         private readonly IConfiguration _configuration;
         private readonly TaskLoggerFactory _loggerFactory;
         private readonly ISignalRLoggerService _signalRLogger;
@@ -56,7 +59,7 @@ namespace XRCulture3DReconstruction.Pages
             var userName = _modelAccess.IsAdmin(User) ? null : User.Identity!.Name;
 
             var runningTasks = await _signalRStatus.GetRunningTasks(userName);
-            var isBusy = (await _signalRStatus.GetRunningTasks()).Count > 0;
+            var isBusy = await IsBusy();
 
             return new JsonResult(new
             {
@@ -82,10 +85,28 @@ namespace XRCulture3DReconstruction.Pages
             return new JsonResult(workflows);
         }
 
-        public IActionResult OnPostProcessGitHubFolder([FromBody] GitHubFolderRequest request)
+        private async Task<bool> IsBusy()
+        {
+            var allRunning = await _signalRStatus.GetRunningTasks();
+            var userRunningCount = allRunning.Count(t =>
+                string.Equals(t.UserName, User.Identity!.Name, StringComparison.OrdinalIgnoreCase));
+            return userRunningCount >= MaxTasksPerUser || allRunning.Count >= MaxTasks;
+        }
+
+        private IActionResult BusyResult() =>
+            StatusCode(StatusCodes.Status429TooManyRequests,
+                new { success = false, message = "Too many running tasks. Please try again later." });
+
+        public async Task<IActionResult> OnPostProcessGitHubFolder([FromBody] GitHubFolderRequest request)
         {
             var userName = User.Identity!.Name!;
-            _ = Task.Run(() => ProcessGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder,
+            var taskId = Guid.NewGuid().ToString();
+            var model = $"https://github.com/{request.Owner}/{request.Repo}/tree/{request.Branch}/{request.Folder}";
+
+            if (!await _signalRStatus.TryAddTask(userName, taskId, userName, request.Workflow, model, "Running"))
+                return BusyResult();
+
+            _ = Task.Run(() => ProcessGitHubFolder(userName, taskId, model, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder,
                 request.Options,
                 userName, RootModelsDir));
 
@@ -103,25 +124,38 @@ namespace XRCulture3DReconstruction.Pages
 
             if (files == null || files.Count == 0)
                 return BadRequest(new { success = false, message = "No files selected." });
-
             if (files.Any(f => !AllowedImageExtensions.Contains(Path.GetExtension(f.FileName))))
                 return BadRequest(new { success = false, message = "Only JPEG, PNG and TIFF files are supported." });
 
+            var taskId = Guid.NewGuid().ToString();
+            var model = $"Local files ({files.Count})";
+
+            if (!await _signalRStatus.TryAddTask(userName, taskId, userName, workflow, model, "Running"))
+                return BusyResult();
+
             // Uploaded streams are only valid during the request, so save files first
             var dataPath = Path.Combine(Path.GetTempPath(), "XRCulture", Guid.NewGuid().ToString());
-            Directory.CreateDirectory(dataPath);
-            var imagesPath = Path.Combine(dataPath, "images");
-            Directory.CreateDirectory(imagesPath);
-            foreach (var file in files)
+            try
             {
-                var target = Path.Combine(imagesPath, Path.GetFileName(file.FileName));
-                using var stream = System.IO.File.Create(target);
-                await file.CopyToAsync(stream);
+                var imagesPath = Path.Combine(dataPath, "images");
+                Directory.CreateDirectory(imagesPath);
+                foreach (var file in files)
+                {
+                    var target = Path.Combine(imagesPath, Path.GetFileName(file.FileName));
+                    using var stream = System.IO.File.Create(target);
+                    await file.CopyToAsync(stream);
+                }
+            }
+            catch (Exception ex)
+            {
+                try { Directory.Delete(dataPath, true); } catch { }
+                await _signalRStatus.CompleteTask(taskId, ex.Message, "", "");
+                throw;
             }
 
             var options = new Dictionary<string, string> { ["quality"] = quality ?? "High" };
             var rootModelsDir = RootModelsDir;
-            _ = Task.Run(() => ProcessLocalFiles(userName, workflow, dataPath, options, userName, rootModelsDir));
+            _ = Task.Run(() => ProcessLocalFiles(userName, taskId, model, workflow, dataPath, options, userName, rootModelsDir));
 
             return new JsonResult(new
             {
@@ -131,11 +165,8 @@ namespace XRCulture3DReconstruction.Pages
             });
         }
 
-        public async Task ProcessLocalFiles(string userName, string workflow, string dataPath, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir)
+        public async Task ProcessLocalFiles(string userName, string taskId, string model, string workflow, string dataPath, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir)
         {
-            var taskId = Guid.NewGuid().ToString();
-            var model = $"Local files ({Directory.GetFiles(Path.Combine(dataPath, "images")).Length})";
-
             _taskLogger = _loggerFactory.CreateTaskLogger(userName, taskId);
 
             Directory.CreateDirectory(rootModelsDir);
@@ -143,8 +174,6 @@ namespace XRCulture3DReconstruction.Pages
 
             try
             {
-                await _signalRStatus.AddTask(userName, taskId, signalRGroupName, workflow, model, "Running");
-
                 if (await RunWorkflow(workflow, model, dataPath, taskId, options, signalRGroupName, rootModelsDir, userName))
                     return;
 
@@ -200,11 +229,8 @@ namespace XRCulture3DReconstruction.Pages
             return true;
         }
 
-        public async Task ProcessGitHubFolder(string userName, string workflow, string owner, string repo, string branch, string folder, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir)
+        public async Task ProcessGitHubFolder(string userName, string taskId, string model, string workflow, string owner, string repo, string branch, string folder, Dictionary<string, string> options, string signalRGroupName, string rootModelsDir)
         {
-            var taskId = Guid.NewGuid().ToString();
-            var model = $"https://github.com/{owner}/{repo}/tree/{branch}/{folder}";
-
             _taskLogger = _loggerFactory.CreateTaskLogger(userName, taskId);
 
             Directory.CreateDirectory(rootModelsDir);
@@ -212,8 +238,6 @@ namespace XRCulture3DReconstruction.Pages
 
             try
             {
-                await _signalRStatus.AddTask(userName, taskId, signalRGroupName, workflow, model, "Running");
-
                 using (var gitHub = new GitHub(_taskLogger, _signalRLogger, signalRGroupName))
                 {
                     await gitHub.Download(owner, repo, branch, folder);

@@ -31,6 +31,7 @@ namespace XRCulture3DReconstruction.Services
     public interface ISignalRStatusService
     {
         Task AddTask(string userName, string taskId, string signalRGroupName, string workflow, string model, string status);
+        Task<bool> TryAddTask(string userName, string taskId, string signalRGroupName, string workflow, string model, string status);
         Task UpdateTask(string taskId, string status);
         Task CompleteTask(string taskId, string error, string viewUrl, string downloadUrl);
         Task RemoveTask(string taskId);
@@ -45,6 +46,11 @@ namespace XRCulture3DReconstruction.Services
     public class SignalRStatusService : ISignalRStatusService, IDisposable
     {
         private const string PendingStatus = "Pending";
+        public const int MaxTasksPerUser = 1;
+        public const int MaxTasks = 4;
+
+        private bool IsBusy(string userName) =>
+            RunningTasks(userName).Count() >= MaxTasksPerUser || RunningTasks().Count() >= MaxTasks;
         private static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(5);
 
         private static readonly HashSet<string> TerminalStatuses = new(StringComparer.OrdinalIgnoreCase)
@@ -128,6 +134,46 @@ namespace XRCulture3DReconstruction.Services
                     return updated;
                 }
             }
+        }
+
+        private readonly object _admissionLock = new();
+
+        /// <summary>
+        /// Atomically checks the task limits and registers the task. Returns false when a limit is reached.
+        /// </summary>
+        public async Task<bool> TryAddTask(string userName, string taskId, string signalRGroupName, string workflow, string model, string status)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(userName);
+            ArgumentException.ThrowIfNullOrEmpty(taskId);
+            ArgumentException.ThrowIfNullOrEmpty(signalRGroupName);
+            ArgumentException.ThrowIfNullOrEmpty(model);
+            ArgumentException.ThrowIfNullOrEmpty(status);
+
+            var newTask = new TaskStatus(
+                UserName: userName,
+                TaskId: taskId,
+                SignalRGroupName: signalRGroupName,
+                Workflow: workflow,
+                Model: model,
+                Status: status,
+                LastUpdated: DateTime.UtcNow);
+
+            lock (_admissionLock)
+            {
+                if (IsBusy(userName))
+                {
+                    return false;
+                }
+
+                if (!_tasks.TryAdd(taskId, newTask))
+                {
+                    throw new InvalidOperationException($"Task with ID '{taskId}' already exists.");
+                }
+            }
+
+            await SendTaskStatusUpdate(newTask);
+
+            return true;
         }
 
         public async Task AddTask(string userName, string taskId, string signalRGroupName, string workflow, string model, string status)
@@ -317,8 +363,8 @@ namespace XRCulture3DReconstruction.Services
         {
             var statusJson = JsonConvert.SerializeObject(new
             {
-                // "busy" is global: a new task queues behind any running task, whoever owns it
-                status = _tasks.Values.Any(IsRunning) ? "busy" : "idle",
+                // "busy" when the owner already runs MaxTasksPerUser tasks or MaxTasks run globally
+                status = IsBusy(taskStatus.UserName) ? "busy" : "idle",
                 // the list only contains the owner's tasks, so other users' tasks are not leaked
                 runningTasks = RunningTasks(taskStatus.UserName).ToList(),
                 taskStatusUpdate = taskStatus,
