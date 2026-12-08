@@ -36,7 +36,7 @@ namespace XRCulture3DReconstruction.Workflows
                 await LogMessage("*** Importing 3D reconstruction from openMVG started...");
 
                 var exePath = Configuration[$"{toolPaths}:OpenMVG"] + (isLinuxPlatform ? "/openMVG_main_openMVG2openMVS" : @"\openMVG_main_openMVG2openMVS.exe");
-                var args = $"--sfmdata {inputDir}{sep}reconstruction{sep}sfm_data.bin --outfile {inputDir}{sep}model.mvs --outdir {inputDir}{sep}undistored";
+                var args = $"--sfmdata {inputDir}{sep}reconstruction{sep}sfm_data.bin --outfile {inputDir}{sep}model.mvs --outdir {inputDir}{sep}undistored --numThreads {MaxThreads}";
 
                 var exitCode = ExecuteProcess(exePath, args);
                 if (exitCode != 0)
@@ -52,7 +52,7 @@ namespace XRCulture3DReconstruction.Workflows
                 await LogMessage("*** Creating Density Point Cloud started...");
 
                 var exePath = Configuration[$"{toolPaths}:OpenMVS"] + (isLinuxPlatform ? "/DensifyPointCloud" : @"\DensifyPointCloud.exe");
-                var args = $"--working-folder {inputDir} --input-file {inputDir}{sep}model.mvs";
+                var args = $"--working-folder {inputDir} --input-file {inputDir}{sep}model.mvs --max-threads {MaxThreads}";
 
                 var exitCode = ExecuteProcess(exePath, args);
                 if (exitCode != 0)
@@ -68,7 +68,7 @@ namespace XRCulture3DReconstruction.Workflows
                 await LogMessage("*** Reconstructing Mesh started...");
 
                 var exePath = Configuration[$"{toolPaths}:OpenMVS"] + (isLinuxPlatform ? "/ReconstructMesh" : @"\ReconstructMesh.exe");
-                var args = $"--working-folder {inputDir} --archive-type 2 --input-file {inputDir}{sep}model_dense.mvs";
+                var args = $"--working-folder {inputDir} --archive-type 2 --input-file {inputDir}{sep}model_dense.mvs --max-threads {MaxThreads}";
 
                 var exitCode = ExecuteProcess(exePath, args);
                 if (exitCode != 0)
@@ -86,7 +86,7 @@ namespace XRCulture3DReconstruction.Workflows
                     await LogMessage("*** Refining Mesh started...");
 
                     var exePath = Configuration[$"{toolPaths}:OpenMVS"] + (isLinuxPlatform ? "/RefineMesh" : @"\RefineMesh.exe");
-                    var args = $"--working-folder {inputDir} --input-file {inputDir}{sep}model_dense_mesh.mvs --max-threads 8";
+                    var args = $"--working-folder {inputDir} --input-file {inputDir}{sep}model_dense_mesh.mvs --max-threads {MaxThreads}";
 
                     var exitCode = ExecuteProcess(exePath, args);
                     if (exitCode != 0)
@@ -102,7 +102,7 @@ namespace XRCulture3DReconstruction.Workflows
                     await LogMessage("*** Texturing Mesh started...");
 
                     var exePath = Configuration[$"{toolPaths}:OpenMVS"] + (isLinuxPlatform ? "/TextureMesh" : @"\TextureMesh.exe");
-                    var args = $"--working-folder {inputDir} --export-type=obj --output-file {inputDir}{sep}obj{sep}model.obj --input-file {inputDir}{sep}model_dense_mesh_refine.mvs --cost-smoothness-ratio 1";
+                    var args = $"--working-folder {inputDir} --export-type=obj --output-file {inputDir}{sep}obj{sep}model.obj --input-file {inputDir}{sep}model_dense_mesh_refine.mvs --cost-smoothness-ratio 1 --max-threads {MaxThreads}";
 
                     var exitCode = ExecuteProcess(exePath, args);
                     if (exitCode != 0)
@@ -120,7 +120,7 @@ namespace XRCulture3DReconstruction.Workflows
                     await LogMessage("*** Texturing Mesh started...");
 
                     var exePath = Configuration[$"{toolPaths}:OpenMVS"] + (isLinuxPlatform ? "/TextureMesh" : @"\TextureMesh.exe");
-                    var args = $"--working-folder {inputDir} --export-type=obj --output-file {inputDir}{sep}obj{sep}model.obj --input-file {inputDir}{sep}model_dense_mesh.mvs";
+                    var args = $"--working-folder {inputDir} --export-type=obj --output-file {inputDir}{sep}obj{sep}model.obj --input-file {inputDir}{sep}model_dense_mesh.mvs --max-threads {MaxThreads}";
 
                     var exitCode = ExecuteProcess(exePath, args);
                     if (exitCode != 0)

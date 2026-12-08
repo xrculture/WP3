@@ -55,6 +55,9 @@ namespace XRCulture3DReconstruction.Workflows
 
         #region Process execution
 
+        // Limit CPU usage to Cores / 5 threads (at least 1)
+        public static int MaxThreads => Math.Max(1, Environment.ProcessorCount / 4);
+
         public int ExecuteProcess(string exePath, string args, string workingDirectory = "", int timeoutHours = 18, IEnumerable<string>? extraPathEntries = null)
         {
             using var process = new Process
@@ -72,6 +75,9 @@ namespace XRCulture3DReconstruction.Workflows
                     StandardErrorEncoding = Encoding.UTF8
                 }
             };
+
+            // openMVG tools use OpenMP
+            process.StartInfo.EnvironmentVariables["OMP_NUM_THREADS"] = MaxThreads.ToString();
 
             // IIS worker processes do not inherit the interactive user PATH
             if (extraPathEntries != null)
