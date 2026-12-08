@@ -85,7 +85,7 @@ namespace XRCulture3DReconstruction.Pages
         public IActionResult OnPostProcessGitHubFolder([FromBody] GitHubFolderRequest request)
         {
             var userName = User.Identity!.Name!;
-            _ = Task.Run(() => ProcessGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder, 
+            _ = Task.Run(() => ProcessGitHubFolder(userName, request.Workflow, request.Owner, request.Repo, request.Branch, request.Folder,
                 request.Options,
                 userName, RootModelsDir));
 
@@ -226,13 +226,13 @@ namespace XRCulture3DReconstruction.Pages
 
                 _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskId, model, Path.Combine(rootModelsDir, userName));
                 await LogMessage("Internal error.", true);
-                await _signalRStatus.CompleteTask(taskId, "Internal error.", "", "");                
+                await _signalRStatus.CompleteTask(taskId, "Internal error.", "", "");
             }
             catch (Exception ex)
             {
                 _Workflow.SaveModelXml(openMVG_openMVS.NAME, taskId, model, Path.Combine(rootModelsDir, userName));
                 await LogMessage(ex.Message, true);
-                await _signalRStatus.CompleteTask(taskId, ex.Message, "", "");                
+                await _signalRStatus.CompleteTask(taskId, ex.Message, "", "");
                 return;
             }
             finally
@@ -244,7 +244,7 @@ namespace XRCulture3DReconstruction.Pages
 
         public async Task LogMessage(string message, bool error = false)
         {
-            if (_taskLogger != null)
+            if (_taskLogger is not null)
             {
                 if (error)
                     _taskLogger.Error(message);
@@ -252,9 +252,26 @@ namespace XRCulture3DReconstruction.Pages
                     _taskLogger.Information(message);
             }
 
-            if (_signalRLogger != null)
+            try
             {
-                await _signalRLogger.SendLogMessage(User.Identity!.Name!, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
+                if (_taskLogger != null)
+                {
+                    if (error)
+                        _taskLogger.Error(message);
+                    else
+                        _taskLogger.Information(message);
+                }
+                if (_signalRLogger != null)
+                {
+                    await _signalRLogger.SendLogMessage(User.Identity!.Name!, $"{DateTime.Now:HH:mm:ss} [{(error ? "ERR" : "INF")}] {message}");
+                }
+            }
+            catch (Exception ex)
+            {
+                if (_taskLogger is not null)
+                    _taskLogger.Error($"Error logging message: {ex.Message}");
+                else
+                    Console.WriteLine($"Error logging message: {ex.Message}");
             }
         }
 
