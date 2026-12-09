@@ -75,7 +75,6 @@ namespace XRCulture3DReconstruction
             builder.Services.AddSingleton<IOperationSingletonInstance>(new Operation(Guid.Empty));
             builder.Services.AddTransient<OperationService, OperationService>();
             builder.Services.AddSingleton<AccountStore>();
-            builder.Services.AddSingleton<AccountStore>();
             builder.Services.AddSingleton<ModelAccess>();
 
             // SignalR Services
@@ -109,14 +108,6 @@ namespace XRCulture3DReconstruction
             // Services
             builder.Services.AddRazorPages(options =>
             {
-                if (isLinuxPlatform)
-                {
-                    // Allow anonymous access to the Index page on Linux (Docker)
-                    //#todo Remove when Authentication is fully implemented
-                    options.Conventions.AllowAnonymousToPage("/Index");
-                    options.Conventions.AllowAnonymousToPage("/Library");
-                }
-
                 options.Conventions.AllowAnonymousToPage("/Account/Login");
                 options.Conventions.AllowAnonymousToPage("/Account/Logout");
                 options.Conventions.AllowAnonymousToPage("/Account/AccessDenied");
