@@ -56,7 +56,7 @@ namespace XRCulture3DReconstruction.Workflows
         #region Process execution
 
         // Limit CPU usage to Cores / 5 threads (at least 1)
-        public static int MaxThreads => Math.Max(1, Environment.ProcessorCount / 4);
+        public static int MaxThreads => Math.Max(1, Environment.ProcessorCount / 8);
 
         public int ExecuteProcess(string exePath, string args, string workingDirectory = "", int timeoutHours = 18, IEnumerable<string>? extraPathEntries = null)
         {
